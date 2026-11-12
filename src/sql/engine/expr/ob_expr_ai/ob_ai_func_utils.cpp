@@ -18,11 +18,41 @@
 #include "ob_ai_func_utils.h"
 #include "ob_ai_func_client.h"
 #include "query/engine/expr/ob_ai_model_resolver.h"
+#include <cmath>
 
 namespace oceanbase 
 {
 namespace common 
 {
+
+namespace
+{
+int validate_embedding_vector(ObIAllocator &allocator, ObIJsonBase *vector, int64_t &dimension)
+{
+  int ret = OB_SUCCESS;
+  share::ObJsonReaderHelper reader(allocator);
+  if (OB_ISNULL(vector) || vector->json_type() != ObJsonNodeType::J_ARRAY
+      || vector->element_count() == 0) {
+    ret = OB_INVALID_DATA;
+  } else if (dimension > 0 && vector->element_count() != dimension) {
+    ret = OB_INVALID_DATA;
+  } else {
+    dimension = vector->element_count();
+    for (int64_t i = 0; OB_SUCC(ret) && i < dimension; ++i) {
+      ObIJsonBase *element = nullptr;
+      float value = 0;
+      if (OB_FAIL(reader.get_array_element(vector, i, element))) {
+        ret = OB_INVALID_DATA;
+      } else if (OB_FAIL(reader.get_float_value(element, value))) {
+        ret = OB_INVALID_DATA;
+      } else if (!std::isfinite(value)) {
+        ret = OB_INVALID_DATA;
+      }
+    }
+  }
+  return ret;
+}
+} // namespace
 
 int ObOpenAIUtils::get_header(common::ObIAllocator &allocator,
                               ObString &api_key,
@@ -229,22 +259,49 @@ int ObOpenAIUtils::ObOpenAIEmbed::parse_output(common::ObIAllocator &allocator,
     if (OB_FAIL(ObAIFuncJsonUtils::get_json_array(allocator, result_array))) {
     } else if (OB_ISNULL(data_node = http_response->get_value("data"))) {
       ret = OB_INVALID_DATA;
+    } else if (data_node->json_type() != ObJsonNodeType::J_ARRAY
+               || data_node->element_count() == 0) {
+      ret = OB_INVALID_DATA;
     } else {
       ObJsonArray *data_array = static_cast<ObJsonArray *>(data_node);
-      ObJsonNode *embedding_node = nullptr;
-      for (int64_t i = 0; OB_SUCC(ret) && i < data_array->element_count(); i++) {
-        if (OB_ISNULL(embedding_node = data_array->get_value(i))) {
+      const int64_t count = data_array->element_count();
+      ObArray<ObJsonNode *> ordered;
+      int64_t dimension = 0;
+      for (int64_t i = 0; OB_SUCC(ret) && i < count; ++i) {
+        ret = ordered.push_back(nullptr);
+      }
+      for (int64_t i = 0; OB_SUCC(ret) && i < count; ++i) {
+        ObJsonNode *embedding_node = data_array->get_value(i);
+        if (OB_ISNULL(embedding_node)) {
           ret = OB_INVALID_DATA;
         } else if (embedding_node->json_type() != ObJsonNodeType::J_OBJECT) {
           ret = OB_INVALID_DATA;
         } else {
           ObJsonObject *embedding_obj = static_cast<ObJsonObject *>(embedding_node);
           ObJsonNode *embedding = embedding_obj->get_value("embedding");
-          if (OB_ISNULL(embedding)) {
+          ObJsonNode *index_node = embedding_obj->get_value("index");
+          int64_t index = -1;
+          if (OB_ISNULL(index_node)) {
             ret = OB_INVALID_DATA;
-          } else if (OB_FAIL(result_array->append(embedding))) {
+          } else if (index_node->json_type() == ObJsonNodeType::J_INT) {
+            index = index_node->get_int();
+          } else if (index_node->json_type() == ObJsonNodeType::J_UINT
+                     && index_node->get_uint() <= INT64_MAX) {
+            index = index_node->get_uint();
+          } else {
+            ret = OB_INVALID_DATA;
+          }
+          if (OB_FAIL(ret)) {
+          } else if (index < 0 || index >= count || OB_NOT_NULL(ordered[index])) {
+            ret = OB_INVALID_DATA;
+          } else if (OB_FAIL(validate_embedding_vector(allocator, embedding, dimension))) {
+          } else {
+            ordered[index] = embedding;
           }
         }
+      }
+      for (int64_t i = 0; OB_SUCC(ret) && i < count; ++i) {
+        ret = result_array->append(ordered[i]);
       }
       if (OB_SUCC(ret)) {
         result = result_array;
@@ -962,7 +1019,9 @@ int ObAIFuncJsonUtils::print_json_to_str(ObIAllocator &allocator, ObIJsonBase *b
 {
   int ret = OB_SUCCESS;
   ObJsonBuffer j_buf(&allocator);
-  if (OB_FAIL(base_node->print(j_buf, 0))) {
+  if (OB_ISNULL(base_node)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(base_node->print(j_buf, 0))) {
   } else {
     str = j_buf.string();
   }
@@ -1447,8 +1506,9 @@ int ObAIFuncModel::call_dense_embedding_vector_v2(ObArray<ObString> &content, Ob
     ObJsonNode *dimension_node = config->get_value("dimensions");
     if (OB_ISNULL(dimension_node)) {
       // do nothing
-    } else if (dimension_node->json_type() != ObJsonNodeType::J_INT) {
-      ret = OB_ERR_UNEXPECTED;
+    } else if (dimension_node->json_type() != ObJsonNodeType::J_INT
+               || dimension_node->get_int() <= 0) {
+      ret = OB_INVALID_ARGUMENT;
     } else {
       dimension = static_cast<ObJsonInt *>(dimension_node)->get_int();
     }
@@ -1456,7 +1516,10 @@ int ObAIFuncModel::call_dense_embedding_vector_v2(ObArray<ObString> &content, Ob
   
   ObString unencrypted_access_key;
   ObString request_model_name = get_request_model_name();
-  if (!is_dense_embedding_type()) {
+  if (OB_FAIL(ret)) {
+  } else if (content.empty()) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (!is_dense_embedding_type()) {
     ret = OB_INVALID_ARGUMENT;
     LOG_USER_ERROR(OB_INVALID_ARGUMENT, "ai_embed, info type is not dense embedding");
   } else if (OB_FAIL(ObAIFuncUtils::get_embed_provider(*allocator_, endpoint_info_.get_provider(), embed_provider))) {
@@ -1465,22 +1528,19 @@ int ObAIFuncModel::call_dense_embedding_vector_v2(ObArray<ObString> &content, Ob
   } else if (OB_FAIL(embed_provider->get_body(*allocator_, request_model_name, content, config, body))) {
   } else if (OB_FAIL(client.send_post(*allocator_, endpoint_info_.get_url(), headers, body, response))) {
   } else if (OB_FAIL(embed_provider->parse_output(*allocator_, response, result_base))) {
+  } else if (OB_ISNULL(result_base) || result_base->json_type() != ObJsonNodeType::J_ARRAY) {
+    ret = OB_INVALID_DATA;
   } else {
     ObJsonArray *result_array = static_cast<ObJsonArray *>(result_base);
     int64_t count = result_array->element_count();
     if (content.count() != count) {
-      ret = OB_ERR_UNEXPECTED;
+      ret = OB_INVALID_DATA;
     } else {
       for (int64_t i = 0; OB_SUCC(ret) && i < count; i++) {
         ObIJsonBase *j_base = result_array->get_value(i);
-        if (OB_ISNULL(j_base)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (dimension > 0 && static_cast<ObJsonArray *>(j_base)->element_count() != dimension) {
-          ret = OB_INVALID_ARGUMENT;
-          LOG_USER_ERROR(OB_INVALID_ARGUMENT, "ai_embed, result dimension is not equal to dimension");
+        if (OB_FAIL(validate_embedding_vector(*allocator_, j_base, dimension))) {
         } else if (OB_FAIL(ObAIFuncJsonUtils::print_json_to_str(*allocator_, j_base, result_str))) {
-        } else {
-          results.push_back(result_str);
+        } else if (OB_FAIL(results.push_back(result_str))) {
         } 
       }
     }

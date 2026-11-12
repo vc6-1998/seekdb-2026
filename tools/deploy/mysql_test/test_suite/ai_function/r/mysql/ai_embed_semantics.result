@@ -1,0 +1,61 @@
+call DBMS_AI_SERVICE.DROP_AI_MODEL_ENDPOINT('embed_regression_ep');
+call DBMS_AI_SERVICE.DROP_AI_MODEL('embed_regression');
+call DBMS_AI_SERVICE.CREATE_AI_MODEL('embed_regression', '{"type":"dense_embedding","model_name":"mock-embedding"}');
+call DBMS_AI_SERVICE.CREATE_AI_MODEL_ENDPOINT('embed_regression_ep',
+'{"ai_model_name":"embed_regression","url":"http://127.0.0.1:19131/v1/embeddings","access_key":"mock-key","provider":"openai"}');
+select json_valid(ai_embed('embed_regression','single-row')) as valid_json,
+json_length(ai_embed('embed_regression','single-row')) as default_dimension;
+valid_json	default_dimension
+1	768
+select json_length(ai_embed('embed_regression','x',3)) as requested_dimension,
+json_extract(ai_embed('embed_regression','x',3),'$[0]') as first_value;
+requested_dimension	first_value
+3	120.0
+select ai_embed('embed_regression',null) is null as null_propagation;
+null_propagation
+1
+select ai_embed('embed_regression','x',0);
+ERROR HY000: Incorrect arguments to ai_embed, dimension parameter must be a positive integer
+select ai_embed('embed_regression','x',-1);
+ERROR HY000: Incorrect arguments to ai_embed, dimension parameter must be a positive integer
+select ai_embed('embed_regression','x',1.5);
+ERROR HY000: Incorrect arguments to ai_embed, dimension parameter must be an integer, not a decimal or float
+select ai_embed('embed_regression','x',null);
+ERROR HY000: Incorrect arguments to ai_embed, dimension parameter must be an integer, not a decimal or float
+drop table if exists ai_embed_lob_regression;
+create table ai_embed_lob_regression(id int primary key, content longtext, dimension int);
+insert into ai_embed_lob_regression values(1,repeat('x',70000),3);
+select json_extract(ai_embed('embed_regression',content,3),'$[0]') = mod(120*char_length(content),997) as lob_contents_preserved
+from ai_embed_lob_regression;
+lob_contents_preserved
+1
+insert into ai_embed_lob_regression values(2,'x',null);
+select ai_embed('embed_regression',content,dimension) from ai_embed_lob_regression where id=2;
+ERROR HY000: Incorrect arguments to ai_embed, dimension parameter must be a positive integer
+drop table ai_embed_lob_regression;
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('embed_regression_ep', '{"url":"http://127.0.0.1:19131/bad-dimension/v1/embeddings"}');
+select ai_embed('embed_regression','x',3);
+ERROR HY000: unexpected http message: {"data": [{"index": 0, "embedding": [120.0, 0.25]}]}
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('embed_regression_ep', '{"url":"http://127.0.0.1:19131/bad-element/v1/embeddings"}');
+select ai_embed('embed_regression','x',3);
+ERROR HY000: unexpected http message: {"data": [{"index": 0, "embedding": ["invalid", 0.25, 0.25]}]}
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('embed_regression_ep', '{"url":"http://127.0.0.1:19131/bad-type/v1/embeddings"}');
+select ai_embed('embed_regression','x',3);
+ERROR HY000: unexpected http message: {"data": {}, "embeddings": {}}
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('embed_regression_ep', '{"url":"http://127.0.0.1:19131/bad-index/v1/embeddings"}');
+select ai_embed('embed_regression','x',3);
+ERROR HY000: unexpected http message: {"data": [{"index": 1, "embedding": [120.0, 0.25, 0.25]}]}
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('embed_regression_ep', '{"url":"http://127.0.0.1:19131/missing-index/v1/embeddings"}');
+select ai_embed('embed_regression','x',3);
+ERROR HY000: unexpected http message: {"data": [{"embedding": [120.0, 0.25, 0.25]}]}
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('embed_regression_ep', '{"url":"http://127.0.0.1:19131/overflow-element/v1/embeddings"}');
+select ai_embed('embed_regression','x',3);
+ERROR HY000: unexpected http message: {"data": [{"index": 0, "embedding": [1e308, 0.25, 0.25]}]}
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('embed_regression_ep', '{"url":"http://127.0.0.1:19131/empty-vector/v1/embeddings"}');
+select ai_embed('embed_regression','x',3);
+ERROR HY000: unexpected http message: {"data": [{"index": 0, "embedding": []}]}
+select 1 as server_still_running;
+server_still_running
+1
+call DBMS_AI_SERVICE.DROP_AI_MODEL_ENDPOINT('embed_regression_ep');
+call DBMS_AI_SERVICE.DROP_AI_MODEL('embed_regression');

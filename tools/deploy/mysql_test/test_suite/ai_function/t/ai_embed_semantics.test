@@ -1,0 +1,60 @@
+# Single-row embedding type, dimension, LOB and malformed-response coverage.
+connection default;
+--exec python3 mysql_test/test_suite/ai_function/include/ai_function_mock.py start 19131
+--error 0,11112
+call DBMS_AI_SERVICE.DROP_AI_MODEL_ENDPOINT('embed_regression_ep');
+--error 0,11118
+call DBMS_AI_SERVICE.DROP_AI_MODEL('embed_regression');
+call DBMS_AI_SERVICE.CREATE_AI_MODEL('embed_regression', '{"type":"dense_embedding","model_name":"mock-embedding"}');
+call DBMS_AI_SERVICE.CREATE_AI_MODEL_ENDPOINT('embed_regression_ep',
+  '{"ai_model_name":"embed_regression","url":"http://127.0.0.1:19131/v1/embeddings","access_key":"mock-key","provider":"openai"}');
+select json_valid(ai_embed('embed_regression','single-row')) as valid_json,
+       json_length(ai_embed('embed_regression','single-row')) as default_dimension;
+select json_length(ai_embed('embed_regression','x',3)) as requested_dimension,
+       json_extract(ai_embed('embed_regression','x',3),'$[0]') as first_value;
+select ai_embed('embed_regression',null) is null as null_propagation;
+--error 1210
+select ai_embed('embed_regression','x',0);
+--error 1210
+select ai_embed('embed_regression','x',-1);
+--error 1210
+select ai_embed('embed_regression','x',1.5);
+--error 1210
+select ai_embed('embed_regression','x',null);
+--disable_warnings
+drop table if exists ai_embed_lob_regression;
+--enable_warnings
+create table ai_embed_lob_regression(id int primary key, content longtext, dimension int);
+insert into ai_embed_lob_regression values(1,repeat('x',70000),3);
+select json_extract(ai_embed('embed_regression',content,3),'$[0]') = mod(120*char_length(content),997) as lob_contents_preserved
+  from ai_embed_lob_regression;
+insert into ai_embed_lob_regression values(2,'x',null);
+--error 1210
+select ai_embed('embed_regression',content,dimension) from ai_embed_lob_regression where id=2;
+drop table ai_embed_lob_regression;
+
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('embed_regression_ep', '{"url":"http://127.0.0.1:19131/bad-dimension/v1/embeddings"}');
+--error 4070
+select ai_embed('embed_regression','x',3);
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('embed_regression_ep', '{"url":"http://127.0.0.1:19131/bad-element/v1/embeddings"}');
+--error 4070
+select ai_embed('embed_regression','x',3);
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('embed_regression_ep', '{"url":"http://127.0.0.1:19131/bad-type/v1/embeddings"}');
+--error 4070
+select ai_embed('embed_regression','x',3);
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('embed_regression_ep', '{"url":"http://127.0.0.1:19131/bad-index/v1/embeddings"}');
+--error 4070
+select ai_embed('embed_regression','x',3);
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('embed_regression_ep', '{"url":"http://127.0.0.1:19131/missing-index/v1/embeddings"}');
+--error 4070
+select ai_embed('embed_regression','x',3);
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('embed_regression_ep', '{"url":"http://127.0.0.1:19131/overflow-element/v1/embeddings"}');
+--error 4070
+select ai_embed('embed_regression','x',3);
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('embed_regression_ep', '{"url":"http://127.0.0.1:19131/empty-vector/v1/embeddings"}');
+--error 4070
+select ai_embed('embed_regression','x',3);
+select 1 as server_still_running;
+call DBMS_AI_SERVICE.DROP_AI_MODEL_ENDPOINT('embed_regression_ep');
+call DBMS_AI_SERVICE.DROP_AI_MODEL('embed_regression');
+--exec python3 mysql_test/test_suite/ai_function/include/ai_function_mock.py stop 19131
