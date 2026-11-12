@@ -62,9 +62,7 @@ int ObFunctionTableOp::inner_open()
                                                        file_options_.format == "glob"))) {
       } else {
         file_options_.path = canonical;
-        if (file_options_.format == "glob") {
-          file_options_.secure_root.assign(secure_root.ptr(), secure_root.length());
-        }
+        file_options_.secure_root.assign(secure_root.ptr(), secure_root.length());
         std::vector<int64_t> projection;
         for (int64_t i = 0; i < MY_SPEC.file_column_indices_.count(); ++i) {
           projection.push_back(MY_SPEC.file_column_indices_.at(i));

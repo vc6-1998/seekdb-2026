@@ -37,7 +37,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='seekdb-csv-unit-') as temporary:
         work = Path(temporary)
         objects = []
-        for source in ['test_csv_reader.cpp', 'test_jsonl_reader.cpp', 'test_parquet_reader.cpp', 'test_file_interface.cpp']:
+        for source in ['test_csv_reader.cpp', 'test_jsonl_reader.cpp', 'test_parquet_reader.cpp', 'test_file_interface.cpp', 'test_file_copy.cpp']:
             source_path = Path(__file__).with_name(source)
             if not source_path.exists():
                 continue

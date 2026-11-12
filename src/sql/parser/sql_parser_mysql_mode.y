@@ -383,6 +383,7 @@ END_P SET_VAR DELIMITER
 %type <node> subpartition_template_option subpartition_individual_option opt_hash_partition_list hash_partition_list hash_partition_element opt_hash_subpartition_list hash_subpartition_list hash_subpartition_element opt_subpartition_list opt_engine_option
 %type <node> date_unit date_params timestamp_params
 %type <node> drop_table_stmt table_list drop_view_stmt table_or_tables
+%type <node> file_copy_stmt file_copy_source file_copy_options file_copy_option_list file_copy_option file_copy_key file_copy_value
 %type <node> explain_stmt explainable_stmt format_name kill_stmt create_outline_stmt alter_outline_stmt drop_outline_stmt opt_outline_target
 %type <node> expr_list expr expr_const conf_const simple_expr simple_expr_list expr_or_default bit_expr bool_pri predicate explain_or_desc pl_expr_stmt
 %type <node> column_ref multi_delete_table
@@ -556,6 +557,7 @@ opt_end_p:
 /* only preparable statement will set question mark size */
 stmt:
     select_stmt             { $$ = $1; question_mark_issue($$, result); }
+  | file_copy_stmt           { $$ = $1; question_mark_issue($$, result); }
   | insert_stmt             { $$ = $1; question_mark_issue($$, result); }
   | create_table_stmt       {
     $$ = $1;
@@ -8451,6 +8453,63 @@ select_no_parens opt_when
 {
   $$ = $1;
 }
+;
+
+// COPY reuses the native SELECT/SELECT-INTO plan. Two children distinguish
+// this CSV-only clause from ordinary INTO OUTFILE syntax.
+file_copy_stmt:
+COPY file_copy_source TO complex_string_literal file_copy_options
+{
+  $$ = $2;
+  if ($$->children_[PARSE_SELECT_INTO] != NULL || $$->children_[PARSE_SELECT_INTO_EXTRA] != NULL) {
+    yyerror(&@2, result, "COPY query must not contain INTO");
+    YYABORT_PARSE_SQL_ERROR;
+  }
+  ParseNode *into = NULL;
+  malloc_non_terminal_node(into, result->malloc_pool_, T_INTO_OUTFILE, 2, $4, $5);
+  $$->children_[PARSE_SELECT_INTO_EXTRA] = into;
+  $$->is_tree_not_param_ = 1;
+}
+;
+file_copy_source:
+'(' select_stmt ')' { $$ = $2; }
+| relation_factor
+{
+  ParseNode *star = NULL, *project = NULL, *list = NULL, *table = NULL, *from = NULL;
+  malloc_terminal_node(star, result->malloc_pool_, T_STAR);
+  malloc_non_terminal_node(project, result->malloc_pool_, T_PROJECT_STRING, 1, star);
+  dup_string_to_node(project, result->malloc_pool_, "*");
+  merge_nodes(list, result, T_PROJECT_LIST, project);
+  malloc_non_terminal_node(table, result->malloc_pool_, T_ORG, 4, $1, NULL, NULL, NULL);
+  merge_nodes(from, result, T_FROM_LIST, table);
+  malloc_select_node($$, result->malloc_pool_);
+  $$->children_[PARSE_SELECT_SELECT] = list;
+  $$->children_[PARSE_SELECT_FROM] = from;
+}
+;
+file_copy_options:
+/* empty */ { $$ = NULL; }
+| '(' file_copy_option_list ')' { merge_nodes($$, result, T_EXPR_LIST, $2); }
+;
+file_copy_option_list:
+file_copy_option { $$ = $1; }
+| file_copy_option_list ',' file_copy_option { malloc_non_terminal_node($$, result->malloc_pool_, T_LINK_NODE, 2, $1, $3); }
+;
+file_copy_option:
+file_copy_key { malloc_non_terminal_node($$, result->malloc_pool_, T_SP_CPARAM, 2, $1, NULL); }
+| file_copy_key file_copy_value { malloc_non_terminal_node($$, result->malloc_pool_, T_SP_CPARAM, 2, $1, $2); }
+| file_copy_key COMP_EQ file_copy_value { malloc_non_terminal_node($$, result->malloc_pool_, T_SP_CPARAM, 2, $1, $3); }
+;
+file_copy_key:
+NAME_OB { $$ = $1; }
+| FORMAT { make_name_node($$, result->malloc_pool_, "format"); }
+| DELIMITER { make_name_node($$, result->malloc_pool_, "delimiter"); }
+| ESCAPE { make_name_node($$, result->malloc_pool_, "escape"); }
+;
+file_copy_value:
+complex_string_literal { $$ = $1; }
+| BOOL_VALUE { $$ = $1; }
+| NAME_OB { $$ = $1; }
 ;
 
 // for select_into

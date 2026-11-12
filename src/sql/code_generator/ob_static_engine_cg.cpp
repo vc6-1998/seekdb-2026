@@ -5479,6 +5479,26 @@ int ObStaticEngineCG::generate_spec(ObLogSelectInto &op, ObSelectIntoSpec &spec,
       } else if (OB_FAIL(spec.select_exprs_.push_back(rt_expr))) {
       }
     }
+    if (OB_SUCC(ret) && !op.get_file_copy_options().empty()) {
+      FileScanOptions options;
+      if (OB_FAIL(FileScanReader::decode(op.get_file_copy_options(), options))) {
+      } else if (OB_ISNULL(op.get_stmt()) || !op.get_stmt()->is_select_stmt()) {
+        ret = OB_ERR_UNEXPECTED;
+      } else {
+        const auto *stmt = static_cast<const ObSelectStmt *>(op.get_stmt());
+        if (stmt->get_select_item_size() == 0 || stmt->get_select_item_size() > 1024) { ret = OB_INVALID_ARGUMENT; }
+        for (int64_t i = 0; OB_SUCC(ret) && i < stmt->get_select_item_size(); ++i) {
+          const ObString &name = stmt->get_select_item(i).alias_name_;
+          FileColumn column;
+          column.name.assign(name.ptr(), name.length());
+          // COPY headers preserve result labels, including duplicate names.
+          column.type = FileColumnType::VARCHAR;
+          column.max_length = column.name.size();
+          options.columns.push_back(column);
+        }
+        if (OB_SUCC(ret)) { ret = FileScanReader::encode(options, alloc, spec.file_copy_options_); }
+      }
+    }
     if (OB_SUCC(ret)) {
       spec.into_type_ = op.get_into_type();
       spec.is_optional_ = op.get_is_optional();

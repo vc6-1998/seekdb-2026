@@ -3,7 +3,7 @@
 # description: Native Parquet footer, row groups, nulls, dictionary/Snappy and projection.
 --disable_query_log
 let $PARQUET_FILE = $OBSERVER_DIR/parquet_reader_regression.parquet;
-copy_file mysql_test/test_suite/file_sql/data/reader_regression.parquet $PARQUET_FILE;
+copy_file mysql_test/test_suite/file_sql/fixtures/reader_regression.parquet $PARQUET_FILE;
 --disable_result_log
 --error 1235
 eval select count(*) from read_parquet('$PARQUET_FILE');

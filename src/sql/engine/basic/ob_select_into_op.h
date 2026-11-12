@@ -18,6 +18,7 @@
 #define SRC_SQL_ENGINE_BASIC_OB_SELECT_INTO_OP_H_
 
 #include "sql/engine/ob_operator.h"
+#include "sql/engine/basic/ob_file_csv_writer.h"
 #include "lib/file/ob_file.h"
 #include "sql/engine/cmd/ob_load_data_parser.h"
 #include "sql/engine/basic/ob_select_into_basic.h"
@@ -91,6 +92,7 @@ public:
   int64_t buffer_size_;
   bool is_overwrite_;
   ObExternalFileFormat::StringData external_properties_;
+  common::ObString file_copy_options_;
   static const int64_t DEFAULT_MAX_FILE_SIZE = 256LL * 1024 * 1024;
   static const int64_t DEFAULT_BUFFER_SIZE = 1LL * 1024 * 1024;
 };
@@ -195,6 +197,12 @@ public:
   virtual void destroy() override;
 
 private:
+  int file_copy_open();
+  int file_copy_row(common::ObArenaAllocator &temporary);
+  int file_copy_run(bool batched);
+  FileCsvWriter file_copy_writer_;
+  FileScanOptions file_copy_options_;
+  bool file_copy_done_ = false;
   int init_env_common();
   int init_csv_env();
   void set_csv_format_options();

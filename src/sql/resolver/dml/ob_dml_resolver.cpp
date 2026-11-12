@@ -3961,7 +3961,7 @@ int ObDMLResolver::resolve_file_table_item(const ParseNode &parse_tree,
     LOG_USER_ERROR(OB_NOT_SUPPORTED, "file path must be a string literal");
   } else if (OB_FAIL(session_info_->get_secure_file_priv(secure_root))) {
   } else {
-    if (is_glob) { options.secure_root.assign(secure_root.ptr(), secure_root.length()); }
+    options.secure_root.assign(secure_root.ptr(), secure_root.length());
     const ParseNode *path_node = args->children_[0];
     ObString path_value;
     if (OB_NOT_NULL(path_node->str_value_) && path_node->str_len_ > 0) {

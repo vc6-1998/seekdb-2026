@@ -38,11 +38,12 @@ OB_SERIALIZE_MEMBER(ObSelectIntoOpInput, task_id_, sqc_id_);
 OB_SERIALIZE_MEMBER((ObSelectIntoSpec, ObOpSpec), into_type_, user_vars_, outfile_name_,
     field_str_, line_str_, closed_cht_, is_optional_, select_exprs_, is_single_, max_file_size_,
     escaped_cht_, cs_type_, parallel_, buffer_size_, is_overwrite_,
-    external_properties_);
+    external_properties_, file_copy_options_);
 
 
 int ObSelectIntoOp::inner_open()
 {
+  if (!MY_SPEC.file_copy_options_.empty()) { opened_ = true; return file_copy_open(); }
   int ret = OB_SUCCESS;
   ObSQLSessionInfo *session = NULL;
   if (OB_ISNULL(session = ctx_.get_my_session())) {
@@ -77,6 +78,119 @@ int ObSelectIntoOp::inner_open()
     }
   }
   return ret;
+}
+
+
+int ObSelectIntoOp::file_copy_open()
+{
+  int ret = OB_SUCCESS;
+  auto *session = ctx_.get_my_session();
+  bool enabled = false;
+  ObString root;
+  file_copy_done_ = false;
+  if (!session) { ret = OB_ERR_UNEXPECTED; }
+  else if (OB_FAIL(session->get_sys_variable(share::SYS_VAR_ENABLE_FILE_SQL, enabled))) {
+  } else if (!enabled) { ret = OB_NOT_SUPPORTED; LOG_USER_ERROR(OB_NOT_SUPPORTED, "enable_file_sql is OFF"); }
+  else if (OB_FAIL(session->get_secure_file_priv(root))) {
+  } else if (OB_FAIL(session->get_sql_select_limit(top_limit_cnt_))) {
+  } else if (OB_FAIL(FileScanReader::decode(MY_SPEC.file_copy_options_, file_copy_options_))) {
+  } else if (OB_FAIL(file_copy_writer_.begin(file_copy_options_, root))) {
+  } else if (file_copy_options_.header) {
+    std::vector<FileCell> header;
+    for (const auto &column : file_copy_options_.columns) { FileCell cell; cell.text = column.name; cell.is_null = false; header.push_back(std::move(cell)); }
+    ret = file_copy_writer_.row(header);
+  }
+  if (ret != OB_SUCCESS) { file_copy_writer_.abort(); }
+  return ret;
+}
+
+int ObSelectIntoOp::file_copy_row(ObArenaAllocator &temporary)
+{
+  temporary.reuse();
+  int ret = OB_SUCCESS;
+  std::vector<FileCell> cells;
+  size_t row_bytes = 0;
+  const size_t limit = 16 * 1024 * 1024;
+  for (int64_t i = 0; OB_SUCC(ret) && i < MY_SPEC.select_exprs_.count(); ++i) {
+    ObExpr *expr = MY_SPEC.select_exprs_.at(i);
+    ObDatum *datum = nullptr;
+    ObObj obj;
+    FileCell cell;
+    if (!expr) { ret = OB_ERR_UNEXPECTED; }
+    else if (OB_FAIL(expr->eval(eval_ctx_, datum))) {
+    } else if (!datum) { ret = OB_ERR_UNEXPECTED; }
+    else if (OB_FAIL(datum->to_obj(obj, expr->obj_meta_, expr->obj_datum_map_))) {
+    } else if (!obj.is_null()) {
+      cell.is_null = false;
+      if (obj.is_string_type() || obj.is_lob_storage()) {
+        ObString value = obj.get_string();
+        if (obj.is_lob_storage() && obj.has_lob_header()) {
+          ObLobLocatorV2 locator(value, true);
+          int64_t length = 0;
+          if (OB_FAIL(locator.get_lob_data_byte_len(length))) {
+          } else if (length < 0 || length > static_cast<int64_t>(limit)) { ret = OB_SIZE_OVERFLOW; }
+        }
+        if (OB_SUCC(ret) && obj.is_lob_storage()) { ret = ObTextStringHelper::read_real_string_data(ctx_, &temporary, obj, value); }
+        if (OB_SUCC(ret)) {
+          if (value.length() > static_cast<int64_t>(limit)) { ret = OB_SIZE_OVERFLOW; }
+          else { cell.text.assign(value.ptr(), value.length()); }
+        }
+      } else {
+        std::string buffer(256, '\0');
+        ObObjPrintParams print;
+        print.tz_info_ = ctx_.get_my_session()->get_timezone_info();
+        print.cs_type_ = CS_TYPE_UTF8MB4_BIN; print.use_memcpy_ = true;
+        for (;;) {
+          int64_t length = 0;
+          ret = obj.print_plain_str_literal(buffer.data(), buffer.size(), length, print);
+          if (ret == OB_SIZE_OVERFLOW && buffer.size() < limit) { buffer.resize(std::min(limit, buffer.size() * 2)); continue; }
+          if (ret == OB_SUCCESS) { cell.text.assign(buffer.data(), length); }
+          break;
+        }
+      }
+    }
+    row_bytes += cell.text.size() + sizeof(FileCell);
+    if (row_bytes > limit) { ret = OB_SIZE_OVERFLOW; }
+    cells.push_back(std::move(cell));
+  }
+  if (OB_SUCC(ret)) { ret = file_copy_writer_.row(cells); }
+  return ret;
+}
+
+int ObSelectIntoOp::file_copy_run(bool batched)
+{
+  if (file_copy_done_) { return OB_ITER_END; }
+  int ret = OB_SUCCESS;
+  int64_t rows = 0;
+  ObArenaAllocator temporary;
+  while (OB_SUCC(ret) && rows < top_limit_cnt_) {
+    clear_evaluated_flag();
+    if (OB_FAIL(ctx_.check_status())) { break; }
+    if (batched) {
+      const ObBatchRows *batch = nullptr;
+      if (OB_FAIL(child_->get_next_batch(std::min<int64_t>(1024, top_limit_cnt_ - rows), batch))) { break; }
+      if (!batch) { ret = OB_ERR_UNEXPECTED; break; }
+      ObEvalCtx::BatchInfoScopeGuard guard(eval_ctx_);
+      guard.set_batch_size(batch->size_);
+      for (int64_t i = 0; OB_SUCC(ret) && i < batch->size_ && rows < top_limit_cnt_; ++i) {
+        if (batch->skip_->contain(i)) { continue; }
+        guard.set_batch_idx(i);
+        ret = file_copy_row(temporary); ++rows;
+      }
+      if (batch->end_) { break; }
+    } else {
+      if (OB_FAIL(child_->get_next_row())) { break; }
+      ret = file_copy_row(temporary); ++rows;
+    }
+  }
+  if (ret == OB_ITER_END) { ret = OB_SUCCESS; }
+  if (OB_SUCC(ret)) { ret = file_copy_writer_.finish(); }
+  if (ret != OB_SUCCESS) {
+    file_copy_writer_.abort();
+    OB_LOGGER.log_user_message(ObLogger::USER_ERROR, ret, "file_sql COPY failed: %s", file_copy_options_.path.c_str());
+  } else { ctx_.get_physical_plan_ctx()->set_affected_rows(rows); }
+  file_copy_done_ = true;
+  return ret == OB_SUCCESS ? OB_ITER_END : ret;
 }
 
 int ObSelectIntoOp::init_csv_env()
@@ -188,6 +302,7 @@ int ObSelectIntoOp::calc_outfile_path()
 }
 int ObSelectIntoOp::inner_get_next_row()
 {
+  if (!MY_SPEC.file_copy_options_.empty()) { return file_copy_run(false); }
   int ret = 0 == top_limit_cnt_ ? OB_ITER_END : OB_SUCCESS;
   int64_t row_count = 0;
   const ObItemType into_type = MY_SPEC.into_type_;
@@ -236,6 +351,11 @@ int ObSelectIntoOp::inner_get_next_row()
 
 int ObSelectIntoOp::inner_get_next_batch(const int64_t max_row_cnt)
 {
+  if (!MY_SPEC.file_copy_options_.empty()) {
+    const int ret = file_copy_run(true);
+    brs_.size_ = 0; brs_.end_ = true;
+    return ret == OB_ITER_END ? OB_SUCCESS : ret;
+  }
   int ret = OB_SUCCESS;
   const ObBatchRows *child_brs = NULL;
   int64_t batch_size = min(max_row_cnt, MY_SPEC.max_batch_size_);
@@ -324,6 +444,7 @@ int ObSelectIntoOp::inner_rescan()
 
 int ObSelectIntoOp::inner_close()
 {
+  file_copy_writer_.abort();
   int ret = OB_SUCCESS;
   if (OB_NOT_NULL(data_writer_) && OB_FAIL(data_writer_->close_data_writer())) {
   }
@@ -1278,6 +1399,8 @@ void ObSelectIntoOp::destroy()
   if (OB_NOT_NULL(data_writer_)) {
     data_writer_->~ObExternalFileWriter();
   }
+  file_copy_writer_.~FileCsvWriter();
+  file_copy_options_.~FileScanOptions();
   external_properties_.~ObExternalFileFormat();
   ObOperator::destroy();
 }

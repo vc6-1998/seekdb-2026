@@ -16,6 +16,8 @@
 
 #define USING_LOG_PREFIX SQL_RESV
 #include "sql/resolver/dml/ob_select_resolver.h"
+#include "sql/engine/basic/ob_file_csv_writer.h"
+#include <set>
 #include "sql/resolver/dml/ob_del_upd_resolver.h"
 #include "share/ob_time_utility2.h"
 #include "sql/resolver/dml/ob_aggr_expr_push_up_analyzer.h"
@@ -3081,6 +3083,59 @@ int ObSelectResolver::resolve_into_outfile_without_format(const ParseNode *node,
   return ret;
 }
 
+int ObSelectResolver::resolve_file_copy(const ParseNode *node, ObSelectIntoItem &into)
+{
+  int ret = OB_SUCCESS;
+  bool enabled = false;
+  ObString root;
+  FileScanOptions options;
+  options.format = "copy"; options.header = false; options.null_string = "NULL"; options.fingerprint = "copy";
+  if (OB_FAIL(session_info_->get_sys_variable(share::SYS_VAR_ENABLE_FILE_SQL, enabled))) {
+  } else if (!enabled) {
+    ret = OB_NOT_SUPPORTED; LOG_USER_ERROR(OB_NOT_SUPPORTED, "enable_file_sql is OFF");
+  } else if (OB_FAIL(session_info_->get_secure_file_priv(root))) {
+  } else if (OB_FAIL(resolve_into_const_node(node->children_[0], into.outfile_name_))) {
+  } else if (!into.outfile_name_.is_string_type()) { ret = OB_INVALID_ARGUMENT; }
+  else {
+    const auto path = into.outfile_name_.get_string();
+    ret = FileCsvWriter::validate_output(root, std::string(path.ptr(), path.length()), options.path);
+  }
+  std::set<std::string> seen;
+  const ParseNode *list = node->children_[1];
+  for (int64_t i = 0; OB_SUCC(ret) && list && i < list->num_child_; ++i) {
+    const auto *arg = list->children_[i];
+    if (!arg || arg->num_child_ != 2 || !arg->children_[0]) { ret = OB_INVALID_ARGUMENT; break; }
+    const auto *key = arg->children_[0], *value = arg->children_[1];
+    std::string name(key->str_value_, key->str_len_);
+    for (char &c : name) { if (c >= 'A' && c <= 'Z') { c += 'a' - 'A'; } }
+    if (name == "delim") { name = "delimiter"; }
+    if (!seen.insert(name).second) { ret = OB_INVALID_ARGUMENT; }
+    else if (name == "header") {
+      if (!value) { options.header = true; }
+      else if (value->type_ == T_BOOL) { options.header = value->value_ != 0; }
+      else { ret = OB_INVALID_ARGUMENT; }
+    } else if (name == "format") {
+      if (!value) { ret = OB_INVALID_ARGUMENT; }
+      else if (ObString(value->str_len_, value->str_value_).case_compare("csv") != 0) { ret = OB_NOT_SUPPORTED; }
+    } else if (name == "delimiter" || name == "quote" || name == "escape" || name == "nullstr") {
+      if (!value || (value->type_ != T_CHAR && value->type_ != T_VARCHAR)) { ret = OB_INVALID_ARGUMENT; }
+      else if (name == "nullstr") { options.null_string.assign(value->str_value_, value->str_len_); }
+      else if (value->str_len_ != 1) { ret = OB_INVALID_ARGUMENT; }
+      else if (name == "delimiter") { options.delimiter = value->str_value_[0]; }
+      else if (name == "quote") { options.quote = value->str_value_[0]; }
+      else { options.escape = value->str_value_[0]; }
+    } else { ret = OB_NOT_SUPPORTED; }
+  }
+  if (seen.count("quote") && !seen.count("escape")) { options.escape = options.quote; }
+  if (OB_SUCC(ret) && OB_FAIL(FileCsvWriter::validate_options(options))) {
+  } else if (OB_SUCC(ret) && OB_FAIL(FileScanReader::encode(options, *allocator_, into.file_copy_options_))) {
+  }
+  if (OB_SUCC(ret)) {
+    get_select_stmt()->get_query_ctx()->get_query_hint_for_update().get_global_hint().plan_cache_policy_ = OB_USE_PLAN_CACHE_NONE;
+  }
+  return ret;
+}
+
 int ObSelectResolver::resolve_into_clause(const ParseNode *node)
 {
   int ret = OB_SUCCESS;
@@ -3107,6 +3162,8 @@ int ObSelectResolver::resolve_into_clause(const ParseNode *node)
       if (T_INTO_OUTFILE == node->type_) { // into outfile
         if (is_in_set_query()) {
           ret = OB_INAPPROPRIATE_INTO;
+        } else if (node->num_child_ == 2) {
+          ret = resolve_file_copy(node, *into_item);
         } else if (node->num_child_ == 3 && NULL != node->children_[1]
             && T_EXTERNAL_FILE_FORMAT == node->children_[1]->type_) { // Handle with `FORMAT`
           if (OB_FAIL(resolve_into_outfile_with_format(node, *into_item))) {
