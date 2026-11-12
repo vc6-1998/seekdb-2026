@@ -1,0 +1,46 @@
+connection default;
+--exec python3 mysql_test/test_suite/ai_function/include/ai_function_mock.py start 19133
+--error 0,11112
+call DBMS_AI_SERVICE.DROP_AI_MODEL_ENDPOINT('ollama_complete_ep');
+--error 0,11112
+call DBMS_AI_SERVICE.DROP_AI_MODEL_ENDPOINT('ollama_embed_ep');
+--error 0,11118
+call DBMS_AI_SERVICE.DROP_AI_MODEL('ollama_complete');
+--error 0,11118
+call DBMS_AI_SERVICE.DROP_AI_MODEL('ollama_embed');
+call DBMS_AI_SERVICE.CREATE_AI_MODEL('ollama_complete', '{"type":"completion","model_name":"mock-complete"}');
+call DBMS_AI_SERVICE.CREATE_AI_MODEL_ENDPOINT('ollama_complete_ep',
+  '{"ai_model_name":"ollama_complete","url":"http://127.0.0.1:19133/api/generate","provider":"ollama","request_model_name":"wire-complete"}');
+select provider from oceanbase.DBA_OB_AI_MODEL_ENDPOINTS where endpoint_name='ollama_complete_ep';
+select json_unquote(ai_complete('ollama_complete','世界',null)) as native_completion;
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('ollama_complete_ep','{"provider":"Ollama","access_key":""}');
+select provider from oceanbase.DBA_OB_AI_MODEL_ENDPOINTS where endpoint_name='ollama_complete_ep';
+select json_unquote(ai_complete('ollama_complete',ai_prompt('a{0}','b'),
+  '{"stream":true,"temperature":0.2,"max_tokens":16}')) as non_streaming_completion;
+--exec python3 mysql_test/test_suite/ai_function/include/ai_function_mock.py assert 19133 ollama-config
+--error 11114
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('ollama_complete_ep','{"provider":"openai"}');
+--error 11116
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('ollama_complete_ep','{"provider":"unknown-provider","access_key":"mock-key"}');
+select provider from oceanbase.DBA_OB_AI_MODEL_ENDPOINTS where endpoint_name='ollama_complete_ep';
+call DBMS_AI_SERVICE.CREATE_AI_MODEL('ollama_embed', '{"type":"dense_embedding","model_name":"mock-embed"}');
+call DBMS_AI_SERVICE.CREATE_AI_MODEL_ENDPOINT('ollama_embed_ep',
+  '{"ai_model_name":"ollama_embed","url":"http://127.0.0.1:19133/api/embed","access_key":"","provider":"OLLAMA"}');
+select json_length(ai_embed('ollama_embed','hello')) as default_dimension,
+       json_length(ai_embed('ollama_embed','hello',3)) as requested_dimension;
+--exec python3 mysql_test/test_suite/ai_function/include/ai_function_mock.py assert 19133 ollama
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('ollama_embed_ep','{"url":"http://127.0.0.1:19133/bad-type/api/embed"}');
+--error 4070
+select ai_embed('ollama_embed','x',3);
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('ollama_embed_ep','{"url":"http://127.0.0.1:19133/bad-element/api/embed"}');
+--error 4070
+select ai_embed('ollama_embed','x',3);
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('ollama_complete_ep','{"url":"http://127.0.0.1:19133/empty/api/generate"}');
+--error 4070
+select ai_complete('ollama_complete','x');
+select 1 as server_still_running;
+call DBMS_AI_SERVICE.DROP_AI_MODEL_ENDPOINT('ollama_complete_ep');
+call DBMS_AI_SERVICE.DROP_AI_MODEL_ENDPOINT('ollama_embed_ep');
+call DBMS_AI_SERVICE.DROP_AI_MODEL('ollama_complete');
+call DBMS_AI_SERVICE.DROP_AI_MODEL('ollama_embed');
+--exec python3 mysql_test/test_suite/ai_function/include/ai_function_mock.py stop 19133

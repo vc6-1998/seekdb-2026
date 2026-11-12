@@ -172,6 +172,9 @@ def assert_requests(port, kind):
     elif kind == 'config':
         assert any(event['body'].get('temperature') == 0.2 and event['body'].get('max_tokens') == 16
                    for event in events), events
+    elif kind == 'ollama-config':
+        assert any(event['body'].get('options', {}).get('temperature') == 0.2
+                   and event['body'].get('options', {}).get('num_predict') == 16 for event in events), events
     else:
         raise ValueError(kind)
     print('mock_%s=ok' % kind)

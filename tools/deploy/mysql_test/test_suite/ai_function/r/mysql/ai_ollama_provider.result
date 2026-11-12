@@ -1,0 +1,53 @@
+call DBMS_AI_SERVICE.DROP_AI_MODEL_ENDPOINT('ollama_complete_ep');
+call DBMS_AI_SERVICE.DROP_AI_MODEL_ENDPOINT('ollama_embed_ep');
+call DBMS_AI_SERVICE.DROP_AI_MODEL('ollama_complete');
+call DBMS_AI_SERVICE.DROP_AI_MODEL('ollama_embed');
+call DBMS_AI_SERVICE.CREATE_AI_MODEL('ollama_complete', '{"type":"completion","model_name":"mock-complete"}');
+call DBMS_AI_SERVICE.CREATE_AI_MODEL_ENDPOINT('ollama_complete_ep',
+'{"ai_model_name":"ollama_complete","url":"http://127.0.0.1:19133/api/generate","provider":"ollama","request_model_name":"wire-complete"}');
+select provider from oceanbase.DBA_OB_AI_MODEL_ENDPOINTS where endpoint_name='ollama_complete_ep';
+provider
+ollama
+select json_unquote(ai_complete('ollama_complete','世界',null)) as native_completion;
+native_completion
+世界
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('ollama_complete_ep','{"provider":"Ollama","access_key":""}');
+select provider from oceanbase.DBA_OB_AI_MODEL_ENDPOINTS where endpoint_name='ollama_complete_ep';
+provider
+Ollama
+select json_unquote(ai_complete('ollama_complete',ai_prompt('a{0}','b'),
+'{"stream":true,"temperature":0.2,"max_tokens":16}')) as non_streaming_completion;
+non_streaming_completion
+ab
+mock_ollama-config=ok
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('ollama_complete_ep','{"provider":"openai"}');
+ERROR HY000: The param 'access_key' is empty or null
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('ollama_complete_ep','{"provider":"unknown-provider","access_key":"mock-key"}');
+ERROR HY000: The value of param 'provider' is invalid
+select provider from oceanbase.DBA_OB_AI_MODEL_ENDPOINTS where endpoint_name='ollama_complete_ep';
+provider
+Ollama
+call DBMS_AI_SERVICE.CREATE_AI_MODEL('ollama_embed', '{"type":"dense_embedding","model_name":"mock-embed"}');
+call DBMS_AI_SERVICE.CREATE_AI_MODEL_ENDPOINT('ollama_embed_ep',
+'{"ai_model_name":"ollama_embed","url":"http://127.0.0.1:19133/api/embed","access_key":"","provider":"OLLAMA"}');
+select json_length(ai_embed('ollama_embed','hello')) as default_dimension,
+json_length(ai_embed('ollama_embed','hello',3)) as requested_dimension;
+default_dimension	requested_dimension
+768	3
+mock_ollama=ok
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('ollama_embed_ep','{"url":"http://127.0.0.1:19133/bad-type/api/embed"}');
+select ai_embed('ollama_embed','x',3);
+ERROR HY000: unexpected http message: {"data": {}, "embeddings": {}}
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('ollama_embed_ep','{"url":"http://127.0.0.1:19133/bad-element/api/embed"}');
+select ai_embed('ollama_embed','x',3);
+ERROR HY000: unexpected http message: {"embeddings": [["invalid", 0.25, 0.25]]}
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('ollama_complete_ep','{"url":"http://127.0.0.1:19133/empty/api/generate"}');
+select ai_complete('ollama_complete','x');
+ERROR HY000: unexpected http message: {"choices": [{"message": {"content": ""}}], "response": ""}
+select 1 as server_still_running;
+server_still_running
+1
+call DBMS_AI_SERVICE.DROP_AI_MODEL_ENDPOINT('ollama_complete_ep');
+call DBMS_AI_SERVICE.DROP_AI_MODEL_ENDPOINT('ollama_embed_ep');
+call DBMS_AI_SERVICE.DROP_AI_MODEL('ollama_complete');
+call DBMS_AI_SERVICE.DROP_AI_MODEL('ollama_embed');
