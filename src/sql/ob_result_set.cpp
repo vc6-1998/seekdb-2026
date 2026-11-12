@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SQL
+#include "sql/ai_column/ai_column.h"
 #include "ob_result_set.h"
 #include "data_plane/transaction/ob_tx_desc_access.h"
 #include "share/rc/ob_server_runtime.h"
@@ -171,7 +172,9 @@ int ObResultSet::open()
   LinkExecCtxGuard link_guard(my_session_, get_exec_context());
   ObTraceSpanGuard open_span(&my_session_, TRACE_OPEN);
   if (OB_FAIL(execute())) {
+    if (AiColumnSQL::internal()) LOG_ERROR("AI nested plan execute failed", K(ret));
   } else if (OB_FAIL(open_result())) {
+    if (AiColumnSQL::internal()) LOG_ERROR("AI nested result open failed", K(ret));
   }
 
   if (OB_SUCC(ret)) {
@@ -218,11 +221,14 @@ int ObResultSet::open_result()
   if (NULL != physical_plan_) {
     if (OB_ISNULL(exec_result_)) {
       ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(AiColumnSQL::check_strict(get_exec_context(), physical_plan_->ai_read_column_ids_))) {
     } else if (OB_FAIL(exec_result_->open(get_exec_context()))) {
+      if (AiColumnSQL::internal()) LOG_ERROR("AI nested operator open failed", K(ret));
       if (OB_TRANSACTION_SET_VIOLATION != ret && OB_TRY_LOCK_ROW_CONFLICT != ret) {
         SQL_LOG(WARN, "fail open main query", K(ret));
       }
     } else if (OB_FAIL(drive_dml_query())) {
+      if (AiColumnSQL::internal()) LOG_ERROR("AI nested DML row driver failed", K(ret));
     }
   }
   if (OB_SUCC(ret)) {
@@ -462,6 +468,7 @@ OB_INLINE int ObResultSet::do_open_plan(ObExecContext &ctx)
 
   if (OB_FAIL(ret)) {
   } else if (OB_FAIL(start_stmt())) {
+    if (AiColumnSQL::internal()) LOG_ERROR("AI nested statement start failed", K(ret));
   } else {
     /* Set exec_result_ to the executor's runtime environment for returning data */
     /* execute plan,
@@ -476,7 +483,9 @@ OB_INLINE int ObResultSet::do_open_plan(ObExecContext &ctx)
                && OB_FAIL(ObPxAdmission::enter_query_admission(my_session_, ctx,
                                                                get_stmt_type(), *physical_plan_))) {
     } else if (OB_FAIL(executor_.init(physical_plan_))) {
+      if (AiColumnSQL::internal()) LOG_ERROR("AI nested executor init failed", K(ret));
     } else if (OB_FAIL(executor_.execute_plan(ctx))) {
+      if (AiColumnSQL::internal()) LOG_ERROR("AI nested executor plan failed", K(ret));
     }
   }
   NG_TRACE(do_open_plan_end);

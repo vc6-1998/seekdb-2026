@@ -71,6 +71,7 @@ public:
   explicit ObPhysicalPlan(lib::MemoryContext &mem_context = CURRENT_CONTEXT);
   virtual ~ObPhysicalPlan();
 
+  common::ObSEArray<uint64_t, 8> ai_read_column_ids_;
   virtual void destroy();
   virtual void reset();
   void set_is_last_exec_succ(bool val) { stat_.is_last_exec_succ_ = val; }

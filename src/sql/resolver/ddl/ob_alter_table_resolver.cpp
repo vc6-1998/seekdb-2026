@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SQL_RESV
+#include "sql/ai_column/ai_column.h"
 #include "config_bridge.h"
 #include "sql/resolver/ddl/ob_alter_table_resolver.h"
 #include "sql/resolver/expr/ob_raw_expr_part_expr_checker.h"
@@ -3453,6 +3454,10 @@ int ObAlterTableResolver::resolve_add_column(const ParseNode &node, ObColumnName
           }
         }
 
+        if (OB_SUCC(ret) && alter_column_schema.is_ai_column()) {
+          ret = AiColumnSQL::prepare_alter(alter_column_schema, *table_schema_,
+              alter_table_stmt->get_alter_table_arg().alter_table_schema_, *allocator_);
+        }
         //add column
         if (OB_SUCC(ret)) {
           if (OB_FAIL(alter_table_stmt->add_column(alter_column_schema))) {

@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SQL_RESV
+#include "sql/ai_column/ai_column.h"
 #include "ob_del_upd_resolver.h"
 #include "sql/resolver/dml/ob_default_value_utils.h"
 #include "sql/resolver/dml/ob_update_stmt.h"
@@ -117,6 +118,15 @@ int ObDelUpdResolver::resolve_assignments(const ParseNode &parse_node,
             if (OB_FAIL(check_same_base_table(*table, *ref_expr))) {
             }
           }
+        }
+      }
+      if (OB_SUCC(ret) && !AiColumnSQL::internal() && table && table->is_basic_table()) {
+        const ObTableSchema *schema = nullptr;
+        if (OB_FAIL(schema_checker_->get_table_schema(table->ref_id_, schema))) {
+        } else if (schema && schema->get_column_schema(ref_expr->get_column_id())
+                   && schema->get_column_schema(ref_expr->get_column_id())->is_ai_column()) {
+          ret = OB_NOT_SUPPORTED;
+          LOG_USER_ERROR(OB_NOT_SUPPORTED, "assigning an AI result column");
         }
       }
       if (OB_SUCC(ret) && T_INSERT_SCOPE == scope) {
@@ -1230,7 +1240,13 @@ int ObDelUpdResolver::add_index_related_columns_to_stmt(const TableItem &table_i
 
     if (OB_FAIL(schema_checker_->get_table_schema( base_table_id, table_schema))) {
     } else if (NULL == (column_schema = table_schema->get_column_schema(base_column_id))) {
-    } else if (column_schema->is_rowkey_column()) {
+    } else if (column_schema->is_rowkey_column() || (!AiColumnSQL::internal() && [&]() {
+      bool has_ai = false;
+      for (int64_t i=0; !has_ai && i<table_schema->get_column_count(); ++i) {
+        has_ai = table_schema->get_column_schema_by_idx(i)->is_ai_column();
+      }
+      return has_ai;
+    }())) {
       //if the column id is rowkey, wo need to add all columns in table schema to columns
       if (OB_FAIL(add_all_columns_to_stmt(table_item, column_items))) {
       } else {
@@ -2170,6 +2186,14 @@ int ObDelUpdResolver::resolve_insert_columns(const ParseNode *node,
       } else if (!session_info_->get_ddl_info().is_ddl() && OB_HIDDEN_SESS_CREATE_TIME_COLUMN_ID == column_expr->get_column_id()) {
         ret = OB_NOT_SUPPORTED;
         LOG_USER_ERROR(OB_NOT_SUPPORTED, "specify __sess_create_time value");
+      } else if (!AiColumnSQL::internal()) {
+        const ObTableSchema *schema = nullptr;
+        if (OB_FAIL(schema_checker_->get_table_schema(table_item->get_base_table_item().ref_id_, schema))) {
+        } else if (schema && schema->get_column_schema(column_expr->get_column_id())
+                   && schema->get_column_schema(column_expr->get_column_id())->is_ai_column()) {
+          ret = OB_NOT_SUPPORTED;
+          LOG_USER_ERROR(OB_NOT_SUPPORTED, "assigning an AI result column");
+        } else { ret = mock_values_column_ref(column_expr); }
       } else if (OB_FAIL(mock_values_column_ref(column_expr))) {
       }
     }//end for
@@ -2193,6 +2217,12 @@ int ObDelUpdResolver::resolve_insert_columns(const ParseNode *node,
       int64_t N = column_items.count();
       for (int64_t i = 0; OB_SUCC(ret) && i < N; i++) {
         uint64_t column_id = column_items.at(i).column_id_;
+        if (!AiColumnSQL::internal() && table_item->is_basic_table()) {
+          const ObTableSchema *schema = nullptr;
+          if (OB_FAIL(schema_checker_->get_table_schema(table_item->ref_id_, schema))) { break; }
+          const auto *col = schema ? schema->get_column_schema(column_id) : nullptr;
+          if (col && col->is_ai_column()) { continue; }
+        }
         bool is_duplicate = false;
         if (OB_FAIL(check_insert_column_duplicate(column_id, is_duplicate))) {
         } else if (is_duplicate) {

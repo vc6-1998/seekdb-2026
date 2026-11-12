@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SQL_RESV
+#include "sql/ai_column/ai_column.h"
 #include "config_bridge.h"
 #include "ob_ddl_resolver.h"
 #include "data_plane/blocksstable/ob_index_block_util.h"
@@ -1965,6 +1966,9 @@ int ObDDLResolver::resolve_column_definition(ObColumnSchemaV2 &column,
         }
       }
     }
+  }
+  if (OB_SUCC(ret) && node->num_child_ == 6) {
+    ret = AiColumnSQL::resolve_definition(*node, column, *session_info_, *allocator_);
   }
   return ret;
 }

@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SHARE_SCHEMA
+#include "sql/ai_column/ai_column.h"
 #include "sql/printer/ob_schema_printer.h"
 #include "share/ob_autoincrement_service.h"
 #include "sql/resolver/expr/ob_raw_expr_util.h"
@@ -231,7 +232,15 @@ int ObSchemaPrinter::print_table_definition_columns(const ObTableSchema &table_s
             SHARE_SCHEMA_LOG(WARN, "fail to print geometry srid", K(ret), K(srid));
           }
         }
-        if (OB_SUCC(ret) && !col->is_generated_column()) {
+        if (OB_SUCC(ret) && col->is_ai_column()) {
+          AiColumnDefinition def;
+          if (OB_FAIL(def.load(col->get_ai_column_info(), allocator))) {
+          } else {
+            ret = databuff_printf(buf, buf_len, pos, " AI COLUMN (%s) WITH (sync_mode='async', max_retries=%ld)",
+                def.expr.c_str(), def.max_retries);
+          }
+        }
+        if (OB_SUCC(ret) && !col->is_generated_column() && !col->is_ai_column()) {
           //if column is not permit null and default value does not specify , don't  display DEFAULT NULL
           if (OB_SUCC(ret)) {
             if (!(ObNullType == col->get_cur_default_value().get_type() && !col->is_nullable())

@@ -16,6 +16,9 @@
 
 #define USING_LOG_PREFIX SERVER_OMT
 #include "ob_ai_service.h"
+#include "sql/ai_column/ai_column.h"
+#include "share/ob_server_struct.h"
+#include "lib/time/ob_time_utility.h"
 #include "observer/ai_service/ob_ai_service_executor.h"
 #include "sql/privilege_check/ob_ai_model_priv_util.h"
 #include "sql/session/ob_sql_session_info.h"
@@ -59,8 +62,25 @@ int ObAiService::init()
   return ret;
 }
 
+int ObAiService::start()
+{
+  set_thread_count(4);
+  return lib::ThreadPool::start();
+}
+void ObAiService::stop() { lib::ThreadPool::stop(); }
+void ObAiService::wait() { lib::ThreadPool::wait(); }
+void ObAiService::run1()
+{
+  lib::set_thread_name("AiColumnWork");
+  while (!has_set_stop()) {
+    int ret = GCTX.sql_proxy_ ? sql::AiColumnSQL::worker_round(*GCTX.sql_proxy_) : OB_NOT_INIT;
+    if (ret != OB_SUCCESS) { ob_usleep(100000); }
+  }
+}
 void ObAiService::destroy()
 {
+  stop();
+  wait();
   is_inited_ = false;
 }
 

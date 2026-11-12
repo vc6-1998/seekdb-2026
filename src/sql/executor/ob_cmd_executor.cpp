@@ -19,6 +19,7 @@
 #include "config_bridge.h"
 #include "lib/stat/ob_diagnostic_info_guard.h"
 #include "ob_cmd_executor.h"
+#include "sql/ai_column/ai_column_retry.h"
 #include "query/ddl/ob_ddl_execution_guard.h"
 #include "share/ob_version_parser.h"
 #include "sql/resolver/ddl/ob_alter_table_stmt.h"
@@ -278,6 +279,10 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
       }
       case stmt::T_FORK_DATABASE: {
         DEFINE_EXECUTE_CMD(ObForkDatabaseStmt, ObForkDatabaseExecutor);
+        break;
+      }
+      case stmt::T_AI_COLUMN_RETRY: {
+        DEFINE_EXECUTE_CMD(AiColumnRetryStmt, AiColumnRetryExecutor);
         break;
       }
       case stmt::T_MERGE_TABLE: {

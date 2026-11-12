@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SERVER
 
+#include "sql/ai_column/ai_column.h"
 #include "config_bridge.h"
 #include "lib/allocator/ob_malloc.h"
 #include "lib/objectpool/ob_resource_pool.h"
@@ -1093,8 +1094,10 @@ int ObInnerSQLConnection::execute_write_inner(const ObString &sql,
     } else {
       res.result_set().set_user_sql(is_user_sql);
       if (OB_FAIL(query(executor, res))) {
+        if (sql::AiColumnSQL::internal()) LOG_ERROR("AI internal write query failed", K(ret), "nested_count", get_session().get_nested_count());
       } else if (FALSE_IT(affected_rows = res.result_set().get_affected_rows())) {
       } else if (OB_FAIL(res.close())) {
+        if (sql::AiColumnSQL::internal()) LOG_ERROR("AI internal write close failed", K(ret), "nested_count", get_session().get_nested_count());
       }
       if (get_session().get_ddl_info().is_ddl()) {
         SERVER_EVENT_ADD(

@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 
+#include "sql/ai_column/ai_column.h"
 #include "ob_table_modify_op.h"
 #include "share/ob_autoincrement_service.h"
 #include "query/session/ob_inner_sql_connection_access.h"
@@ -1046,6 +1047,12 @@ OperatorOpenOrder ObTableModifyOp::get_operator_open_order() const
     open_order = OPEN_CHILDREN_FIRST;
   }
   return open_order;
+}
+
+bool ObTableModifyOp::need_after_row_process(const ObDMLBaseCtDef &ct)
+{
+  return need_foreign_key_check(ct) || has_after_row_trigger(ct)
+    || (ct.is_primary_index_ && AiColumnSQL::has_columns(ctx_, ct.das_base_ctdef_.index_tid_));
 }
 
 int ObTableModifyOp::submit_all_dml_task()

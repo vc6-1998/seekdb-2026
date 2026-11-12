@@ -157,7 +157,14 @@ int ObExprAIComplete::eval_ai_complete(const ObExpr &expr,
     } else {
       ObAIFuncModel model(temp_allocator, *info, *endpoint_info);
       ObString result;
-      if (OB_FAIL(model.call_completion(prompt, config, result))) {
+      ObString system;
+      if (config && config->get_value("system_prompt")) {
+        auto *value = config->get_value("system_prompt");
+        if (value->json_type() != ObJsonNodeType::J_STRING) return OB_INVALID_ARGUMENT;
+        system = static_cast<ObJsonString *>(value)->get_str();
+        if (OB_FAIL(config->remove("system_prompt"))) return ret;
+      }
+      if (OB_FAIL(model.call_completion(prompt, config, result, &system))) {
       } else if (OB_FAIL(ObAIFuncUtils::set_string_result(expr, ctx, res, result))) {
       }
     }

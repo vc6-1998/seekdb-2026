@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SQL_RESV
+#include "sql/ai_column/ai_column.h"
 #include "sql/resolver/ddl/ob_create_table_resolver.h"
 #include "sql/resolver/dml/ob_select_resolver.h"
 #include "sql/resolver/ddl/ob_fts_index_builder_util.h"
@@ -894,6 +895,11 @@ int ObCreateTableResolver::resolve_table_elements(const ParseNode *node,
           }
         }
       }
+    }
+
+    if (OB_SUCC(ret) && resolve_rule != RESOLVE_NON_COL) {
+      ret = AiColumnSQL::prepare_table(table_schema, *allocator_);
+      cur_column_id_ = std::max(cur_column_id_, table_schema.get_max_used_column_id());
     }
 
     // A table must have at least one column as a visible column

@@ -259,7 +259,7 @@ END_P SET_VAR DELIMITER
 //-----------------------------reserved keyword end-------------------------------------------------
 %token <non_reserved_keyword>
 //-----------------------------non_reserved keyword begin-------------------------------------------
-        ACCESS ACCOUNT ACTION ACTIVE ADDDATE AFTER AGAINST AGGREGATE AI ALGORITHM ALWAYS ALLOW ANALYSE ANY
+        RETRY ACCESS ACCOUNT ACTION ACTIVE ADDDATE AFTER AGAINST AGGREGATE AI ALGORITHM ALWAYS ALLOW ANALYSE ANY
         APPROX_COUNT_DISTINCT APPROX_COUNT_DISTINCT_SYNOPSIS APPROX_COUNT_DISTINCT_SYNOPSIS_MERGE
         ARRAY ASCII ASIS AT ATTRIBUTE AUTHORS AUTO AUTOEXTEND_SIZE AUTO_INCREMENT AUTO_INCREMENT_CACHE_SIZE
         AVG AVG_ROW_LENGTH ACTIVATE AVAILABILITY ASYNCHRONOUS AUDIT ADMIN AUTO_REFRESH API_MODE APPROX APPROXIMATE ARRAY_AGG ARRAY_FILTER ARRAY_FIRST ARRAY_MAP ARRAY_SORTBY
@@ -394,6 +394,7 @@ END_P SET_VAR DELIMITER
 %type <ival> opt_hash_sort_and_pushdown opts_hash_sort_and_pushdown
 %type <node> update_asgn_list update_asgn_factor
 %type <node> update_basic_stmt delete_basic_stmt
+%type <node> ai_column_options
 %type <node> table_element_list table_element column_definition column_definition_ref column_definition_list column_name_list
 %type <node> opt_generated_keyname opt_generated_option_list opt_generated_column_attribute_list generated_column_attribute opt_storage_type
 %type <node> data_type special_table_type opt_if_not_exists opt_if_exists opt_charset collation opt_collation cast_data_type
@@ -4833,8 +4834,25 @@ SIMPLE { $$[0] = T_SIMPLE; }
 | PARTIAL { $$[0] = T_PARTIAL; }
 ;
 
+ai_column_options:
+/* empty */ { $$ = NULL; }
+| WITH '(' opt_expr_as_list ')'
+{
+  $$ = $3;
+  if ($$ != NULL) { dup_expr_string($$, result, @3.first_column, @3.last_column); }
+}
+;
+
 column_definition:
-column_definition_ref data_type opt_column_attribute_list opt_column_reference opt_position_column
+column_definition_ref data_type opt_column_attribute_list AI COLUMN '(' expr ')' ai_column_options opt_position_column
+{
+  ParseNode *attributes = NULL;
+  merge_nodes(attributes, result, T_COLUMN_ATTRIBUTES, $3);
+  set_data_type_collation($2, attributes, false, true);
+  dup_expr_string($7, result, @7.first_column, @7.last_column);
+  malloc_non_terminal_node($$, result->malloc_pool_, T_COLUMN_DEFINITION, 6, $1, $2, attributes, $10, $7, $9);
+}
+| column_definition_ref data_type opt_column_attribute_list opt_column_reference opt_position_column
 {
   (void)($4);
   ParseNode *attributes = NULL;
@@ -12768,7 +12786,11 @@ CLASS_ORIGIN
  *
  *****************************************************************************/
 show_stmt:
-SHOW opt_extended_or_full TABLES opt_from_or_in_database_clause opt_show_condition
+SHOW AI COLUMNS
+{ malloc_non_terminal_node($$, result->malloc_pool_, T_AI_COLUMN_SHOW, 1, NULL); }
+| SHOW AI COLUMNS from_or_in relation_factor
+{ (void)($4); malloc_non_terminal_node($$, result->malloc_pool_, T_AI_COLUMN_SHOW, 1, $5); }
+| SHOW opt_extended_or_full TABLES opt_from_or_in_database_clause opt_show_condition
 {
   ParseNode *value = NULL;
   malloc_terminal_node(value, result->malloc_pool_, T_INT);
@@ -14801,6 +14823,11 @@ alter_with_opt_hint TABLE relation_factor alter_table_actions
   ParseNode *table_actions = NULL;
   merge_nodes(table_actions, result, T_ALTER_TABLE_ACTION_LIST, $4);
   malloc_non_terminal_node($$, result->malloc_pool_, T_ALTER_TABLE, 4, $3, table_actions, NULL, $1);
+  for (int i = 0; table_actions != NULL && i < table_actions->num_child_; ++i) {
+    if (table_actions->children_[i] != NULL && table_actions->children_[i]->type_ == T_AI_COLUMN_RETRY) {
+      $$->type_ = T_AI_COLUMN_RETRY;
+    }
+  }
   $$->value_ = 0;
 }
 ;
@@ -14835,7 +14862,12 @@ alter_table_action
 ;
 
 alter_table_action:
-opt_set table_option_list_space_seperated
+RETRY AI COLUMN column_name opt_where
+{
+  if ($5 != NULL) { dup_expr_string($5, result, @5.first_column, @5.last_column); }
+  malloc_non_terminal_node($$, result->malloc_pool_, T_AI_COLUMN_RETRY, 2, $4, $5);
+}
+| opt_set table_option_list_space_seperated
 {
   (void)$1;
   merge_nodes($$, result, T_TABLE_OPTION_LIST, $2);
@@ -16579,6 +16611,10 @@ NAME_OB
 | PASSWORD
 {
   make_name_node($$, result->malloc_pool_, "password");
+}
+| RETRY
+{
+  make_name_node($$, result->malloc_pool_, "retry");
 }
 | AI
 {

@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_SESSION
 #include "sql/privilege_check/ob_privilege_check.h"
+#include "sql/ai_column/ai_column_retry.h"
 #include "sql/resolver/cmd/ob_load_data_stmt.h"
 
 #include "sql/resolver/ddl/ob_create_table_stmt.h"
@@ -1506,6 +1507,16 @@ int get_merge_table_stmt_need_privs(
   return ret;
 }
 
+int get_ai_column_retry_stmt_need_privs(const ObSessionPrivInfo &session_priv,
+    const ObStmt *basic_stmt, ObIArray<ObNeedPriv> &need_privs)
+{
+  int ret=OB_SUCCESS;UNUSED(session_priv);
+  if(!basic_stmt || basic_stmt->get_stmt_type()!=stmt::T_AI_COLUMN_RETRY)return OB_INVALID_ARGUMENT;
+  const auto &s=*static_cast<const AiColumnRetryStmt*>(basic_stmt);
+  ObNeedPriv need_priv;need_priv.priv_level_=OB_PRIV_TABLE_LEVEL;need_priv.is_sys_table_=false;
+  need_priv.db_=s.database_;need_priv.table_=s.table_;need_priv.priv_set_=OB_PRIV_SELECT|OB_PRIV_UPDATE;
+  ADD_NEED_PRIV(need_priv);return ret;
+}
 const ObGetStmtNeedPrivsFunc ObPrivilegeCheck::priv_check_funcs_[] =
 {
 #define OB_STMT_TYPE_DEF(stmt_type, priv_check_func, id, action_type) priv_check_func,

@@ -342,7 +342,8 @@ all_column_def = dict(
       ('sub_data_type', 'int', 'false', '0'),
       ('skip_index_attr', 'int', 'false', '0'),
       ('lob_chunk_size', 'int', 'false', 'OB_DEFAULT_LOB_CHUNK_SIZE'),
-      ('local_session_vars', 'longtext', 'true')
+      ('local_session_vars', 'longtext', 'true'),
+      ('ai_column_info', 'varchar:16384', 'true')
   ]
   )
 
@@ -2445,6 +2446,24 @@ all_ai_model_endpoint_def = dict(
     ]
 )
 def_table_schema(**all_ai_model_endpoint_def)
+
+
+# Durable AI work is inserted by the DML operator in the business transaction.
+def_table_schema(
+    owner='seekdb', table_name='__all_ai_column_task', table_id='1131',
+    table_type='SYSTEM_TABLE', gm_columns=['gmt_create', 'gmt_modified'],
+    is_cluster_private=False, meta_record_in_sys=False,
+    rowkey_columns=[('table_id','int'), ('rowkey_hash','varchar:64'), ('column_id','int')],
+    normal_columns=[
+      ('rowkey_predicate','varchar:4096','false'),
+      ('request_id','varchar:128','false'), ('definition_version','int','false'),
+      ('column_name','varchar:128','false'), ('database_name','varchar:128','false'),
+      ('table_name','varchar:128','false'), ('call_sql','longtext','true'),
+      ('result_value','longtext','true'), ('state','int','false','0'),
+      ('retry_count','int','false','0'), ('max_retries','int','false','0'),
+      ('eligible_ts','timestamp','false'), ('owner','varchar:128','true'),
+      ('lease_until','timestamp','true'), ('last_error','int','false','0')])
+
 
 
 all_objauth_mysql_def = dict(
@@ -13823,6 +13842,21 @@ def_table_schema(
     FROM oceanbase.__all_ai_model_endpoint WHERE ENDPOINT_ID != -1;
   """.replace("\n", " ")
 )
+
+def_table_schema(
+    owner='seekdb', table_name='__all_ai_column', table_id='21665',
+    table_type='SYSTEM_VIEW', gm_columns=[], rowkey_columns=[], normal_columns=[],
+    view_definition="""
+      SELECT table_id, column_id, column_name,
+        CAST(JSON_UNQUOTE(JSON_EXTRACT(ai_column_info,'$.max_retries')) AS SIGNED) AS max_retries,
+        CAST(JSON_UNQUOTE(JSON_EXTRACT(ai_column_info,'$.state_column_id')) AS UNSIGNED) AS state_column_id,
+        CAST(JSON_UNQUOTE(JSON_EXTRACT(ai_column_info,'$.request_column_id')) AS UNSIGNED) AS request_column_id,
+        CAST(JSON_UNQUOTE(JSON_EXTRACT(ai_column_info,'$.result_spec_column_id')) AS UNSIGNED) AS result_spec_column_id,
+        JSON_UNQUOTE(JSON_EXTRACT(ai_column_info,'$.expr')) AS normalized_expr,
+        ai_column_info, schema_version AS definition_version
+      FROM oceanbase.__all_column WHERE ai_column_info IS NOT NULL AND ai_column_info <> ''
+    """.replace('\n', ' '))
+
 
 def_table_schema(
   owner           = 'jingyu.cr',

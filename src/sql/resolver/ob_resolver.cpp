@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_RESV
 #include "sql/resolver/ob_resolver.h"
+#include "sql/ai_column/ai_column_retry.h"
 #include "sql/parser/ob_parser.h"
 #include "sql/privilege_check/ob_privilege_check.h"
 #include "sql/engine/basic/ob_file_scan_utils.h"
@@ -231,6 +232,15 @@ int ObResolver::resolve(IsPrepared if_prepared, const ParseNode &parse_tree, ObS
       }
       case T_DIFF_TABLE: {
         REGISTER_STMT_RESOLVER(DiffTable);
+        break;
+      }
+      case T_AI_COLUMN_RETRY: {
+        REGISTER_STMT_RESOLVER(AiColumnRetry);
+        break;
+      }
+      case T_AI_COLUMN_SHOW: {
+        ObAiColumnRetryResolver show(params_);
+        ret = show.resolve_show(*real_parse_tree, stmt);
         break;
       }
       case T_MERGE_TABLE: {

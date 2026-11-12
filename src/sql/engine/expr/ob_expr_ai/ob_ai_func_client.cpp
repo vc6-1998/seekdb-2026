@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SQL_ENG
+#include "sql/ai_column/ai_column.h"
 #include "ob_ai_func_client.h"
 
 namespace oceanbase 
@@ -145,7 +146,7 @@ int ObAIFuncClient::send_post(ObJsonObject *data, ObJsonObject *&response)
     if (OB_FAIL(init_easy_handle(curl_, data, response_buf))) {
     } 
     // retry if need
-    for (int64_t i = 0; OB_SUCC(ret) && i <= max_retry_times_; ++i) {
+    for (int64_t i = 0; OB_SUCC(ret) && i <= (sql::AiColumnSQL::internal() ? 0 : max_retry_times_); ++i) {
       http_code = 0;
       if (CURLE_OK != (res = curl_easy_perform(curl_))) {
         LOG_WARN("perform curl failed", K(res));

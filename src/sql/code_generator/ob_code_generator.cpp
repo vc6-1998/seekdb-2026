@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_CG
 
+#include "sql/ai_column/ai_column.h"
 #include "config_bridge.h"
 #include "sql/code_generator/ob_code_generator.h"
 #include "sql/code_generator/ob_static_engine_cg.h"
@@ -31,6 +32,10 @@ int ObCodeGenerator::generate(const ObLogPlan &log_plan,
 {
   int ret = OB_SUCCESS;
   int64_t batch_size = 0;
+  if (log_plan.get_stmt() && log_plan.get_optimizer_context().get_sql_schema_guard()) {
+    ret = AiColumnSQL::collect_strict_refs(*log_plan.get_stmt(),
+        *log_plan.get_optimizer_context().get_sql_schema_guard(), phy_plan.ai_read_column_ids_);
+  }
   OZ(detect_batch_size(log_plan, batch_size));
   if (OB_SUCC(ret) && batch_size > 0) {
     log_plan.get_optimizer_context().set_batch_size(batch_size);
@@ -41,6 +46,20 @@ int ObCodeGenerator::generate(const ObLogPlan &log_plan,
   } else if (OB_FAIL(generate_operators(log_plan, phy_plan))) {
   }
 
+  if (OB_SUCC(ret) && log_plan.get_stmt()) {
+    bool nested = !phy_plan.ai_read_column_ids_.empty();
+    const auto &tables = log_plan.get_stmt()->get_table_items();
+    auto *guard = log_plan.get_optimizer_context().get_sql_schema_guard();
+    for (int64_t i=0; OB_SUCC(ret) && !nested && guard && i<tables.count(); ++i) {
+      if (!tables.at(i) || !tables.at(i)->is_basic_table()) continue;
+      const share::schema::ObTableSchema *table = nullptr;
+      if (OB_FAIL(guard->get_table_schema(tables.at(i)->ref_id_, table))) break;
+      for (int64_t j=0; !nested && table && j<table->get_column_count(); ++j) {
+        nested = table->get_column_schema_by_idx(j)->is_ai_column();
+      }
+    }
+    if (nested) phy_plan.set_has_nested_sql(true);
+  }
   return ret;
 }
 //1. Generate the old execution plan, used for initializing all expression operators
