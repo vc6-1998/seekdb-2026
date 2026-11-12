@@ -1,0 +1,67 @@
+connection default;
+--exec python3 mysql_test/test_suite/ai_function/include/ai_function_mock.py start 19134
+--error 0,11112
+call DBMS_AI_SERVICE.DROP_AI_MODEL_ENDPOINT('rerank_regression_ep');
+--error 0,11118
+call DBMS_AI_SERVICE.DROP_AI_MODEL('rerank_regression');
+call DBMS_AI_SERVICE.CREATE_AI_MODEL('rerank_regression', '{"type":"rerank","model_name":"mock-rerank"}');
+call DBMS_AI_SERVICE.CREATE_AI_MODEL_ENDPOINT('rerank_regression_ep',
+  '{"ai_model_name":"rerank_regression","url":"http://127.0.0.1:19134/v1/rerank","access_key":"mock-key","provider":"siliconflow"}');
+set @ranked=ai_rerank('rerank_regression','apple','["banana","apple","orange"]',null);
+select json_length(@ranked) as count, json_extract(@ranked,'$[0].index') as first_index,
+       json_extract(@ranked,'$[1].index') as stable_tie_index;
+select json_length(ai_rerank('rerank_regression','apple','["apple"]')) as single_document;
+
+# Generate an explicitly ordered array spanning three requests.
+with recursive docs(n, value) as (
+  select 0, json_array()
+  union all
+  select n+1, json_array_append(value,'$',json_object('id',n+1,
+    'text',case when n+1 in (5,25,45) then 'hit' else concat('miss-',n+1) end))
+  from docs where n<45
+)
+select value into @documents from docs where n=45;
+set @ranked=ai_rerank('rerank_regression','hit',@documents,'text');
+select json_length(@ranked) as count,
+       json_extract(@ranked,'$[0].id') as id1, json_extract(@ranked,'$[1].id') as id2,
+       json_extract(@ranked,'$[2].id') as id3, json_extract(@ranked,'$[3].id') as first_zero_score_id;
+set @strings=json_extract(@documents,'$[*].text');
+set @ranked=ai_rerank('rerank_regression','hit',@strings);
+select json_length(@ranked) as count,
+       json_extract(@ranked,'$[0].index') as index1, json_extract(@ranked,'$[1].index') as index2,
+       json_extract(@ranked,'$[2].index') as index3, json_extract(@ranked,'$[3].index') as first_zero_score_index;
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('rerank_regression_ep','{"url":"http://127.0.0.1:19134/integer-score/v1/rerank"}');
+set @ranked=ai_rerank('rerank_regression','hit',@documents,cast('"text"' as json));
+select json_extract(@ranked,'$[0].id') as integer_score_id,
+       json_extract(@ranked,'$[0]._model_score')=1 as integer_score_accepted;
+
+--error 1210
+select ai_rerank('rerank_regression','x','[]');
+--error 1210
+select ai_rerank('rerank_regression','x','["x",{}]');
+--error 1210
+select ai_rerank('rerank_regression','x','[{"id":1}]','text');
+--error 1210
+select ai_rerank('rerank_regression','x','[{"text":1}]','text');
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('rerank_regression_ep','{"url":"http://127.0.0.1:19134/bad-index/v1/rerank"}');
+--error 4070
+select ai_rerank('rerank_regression','x','["x","y"]');
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('rerank_regression_ep','{"url":"http://127.0.0.1:19134/duplicate-index/v1/rerank"}');
+--error 4070
+select ai_rerank('rerank_regression','x','["x","y"]');
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('rerank_regression_ep','{"url":"http://127.0.0.1:19134/bad-score/v1/rerank"}');
+--error 4070
+select ai_rerank('rerank_regression','x','["x","y"]');
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('rerank_regression_ep','{"url":"http://127.0.0.1:19134/bool-score/v1/rerank"}');
+--error 4070
+select ai_rerank('rerank_regression','x','["x","y"]');
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('rerank_regression_ep','{"url":"http://127.0.0.1:19134/missing-result/v1/rerank"}');
+--error 4070
+select ai_rerank('rerank_regression','x','["x","y"]');
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('rerank_regression_ep','{"url":"http://127.0.0.1:19134/bad-type/v1/rerank"}');
+--error 4070
+select ai_rerank('rerank_regression','x','["x","y"]');
+select 1 as server_still_running;
+call DBMS_AI_SERVICE.DROP_AI_MODEL_ENDPOINT('rerank_regression_ep');
+call DBMS_AI_SERVICE.DROP_AI_MODEL('rerank_regression');
+--exec python3 mysql_test/test_suite/ai_function/include/ai_function_mock.py stop 19134

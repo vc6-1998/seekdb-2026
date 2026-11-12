@@ -1,0 +1,71 @@
+call DBMS_AI_SERVICE.DROP_AI_MODEL_ENDPOINT('rerank_regression_ep');
+call DBMS_AI_SERVICE.DROP_AI_MODEL('rerank_regression');
+call DBMS_AI_SERVICE.CREATE_AI_MODEL('rerank_regression', '{"type":"rerank","model_name":"mock-rerank"}');
+call DBMS_AI_SERVICE.CREATE_AI_MODEL_ENDPOINT('rerank_regression_ep',
+'{"ai_model_name":"rerank_regression","url":"http://127.0.0.1:19134/v1/rerank","access_key":"mock-key","provider":"siliconflow"}');
+set @ranked=ai_rerank('rerank_regression','apple','["banana","apple","orange"]',null);
+select json_length(@ranked) as count, json_extract(@ranked,'$[0].index') as first_index,
+json_extract(@ranked,'$[1].index') as stable_tie_index;
+count	first_index	stable_tie_index
+3	1	0
+select json_length(ai_rerank('rerank_regression','apple','["apple"]')) as single_document;
+single_document
+1
+with recursive docs(n, value) as (
+select 0, json_array()
+union all
+select n+1, json_array_append(value,'$',json_object('id',n+1,
+'text',case when n+1 in (5,25,45) then 'hit' else concat('miss-',n+1) end))
+from docs where n<45
+)
+select value into @documents from docs where n=45;
+set @ranked=ai_rerank('rerank_regression','hit',@documents,'text');
+select json_length(@ranked) as count,
+json_extract(@ranked,'$[0].id') as id1, json_extract(@ranked,'$[1].id') as id2,
+json_extract(@ranked,'$[2].id') as id3, json_extract(@ranked,'$[3].id') as first_zero_score_id;
+count	id1	id2	id3	first_zero_score_id
+45	5	25	45	1
+set @strings=json_extract(@documents,'$[*].text');
+set @ranked=ai_rerank('rerank_regression','hit',@strings);
+select json_length(@ranked) as count,
+json_extract(@ranked,'$[0].index') as index1, json_extract(@ranked,'$[1].index') as index2,
+json_extract(@ranked,'$[2].index') as index3, json_extract(@ranked,'$[3].index') as first_zero_score_index;
+count	index1	index2	index3	first_zero_score_index
+45	4	24	44	0
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('rerank_regression_ep','{"url":"http://127.0.0.1:19134/integer-score/v1/rerank"}');
+set @ranked=ai_rerank('rerank_regression','hit',@documents,cast('"text"' as json));
+select json_extract(@ranked,'$[0].id') as integer_score_id,
+json_extract(@ranked,'$[0]._model_score')=1 as integer_score_accepted;
+integer_score_id	integer_score_accepted
+5	1
+select ai_rerank('rerank_regression','x','[]');
+ERROR HY000: Invalid argument
+select ai_rerank('rerank_regression','x','["x",{}]');
+ERROR HY000: Invalid argument
+select ai_rerank('rerank_regression','x','[{"id":1}]','text');
+ERROR HY000: Incorrect arguments to ai_rerank, the value for given doc key is null
+select ai_rerank('rerank_regression','x','[{"text":1}]','text');
+ERROR HY000: Incorrect arguments to ai_rerank, the value for given doc key is not string
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('rerank_regression_ep','{"url":"http://127.0.0.1:19134/bad-index/v1/rerank"}');
+select ai_rerank('rerank_regression','x','["x","y"]');
+ERROR HY000: Invalid data
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('rerank_regression_ep','{"url":"http://127.0.0.1:19134/duplicate-index/v1/rerank"}');
+select ai_rerank('rerank_regression','x','["x","y"]');
+ERROR HY000: Invalid data
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('rerank_regression_ep','{"url":"http://127.0.0.1:19134/bad-score/v1/rerank"}');
+select ai_rerank('rerank_regression','x','["x","y"]');
+ERROR HY000: Invalid data
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('rerank_regression_ep','{"url":"http://127.0.0.1:19134/bool-score/v1/rerank"}');
+select ai_rerank('rerank_regression','x','["x","y"]');
+ERROR HY000: Invalid data
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('rerank_regression_ep','{"url":"http://127.0.0.1:19134/missing-result/v1/rerank"}');
+select ai_rerank('rerank_regression','x','["x","y"]');
+ERROR HY000: Invalid data
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('rerank_regression_ep','{"url":"http://127.0.0.1:19134/bad-type/v1/rerank"}');
+select ai_rerank('rerank_regression','x','["x","y"]');
+ERROR HY000: unexpected http message: {"results": {}}
+select 1 as server_still_running;
+server_still_running
+1
+call DBMS_AI_SERVICE.DROP_AI_MODEL_ENDPOINT('rerank_regression_ep');
+call DBMS_AI_SERVICE.DROP_AI_MODEL('rerank_regression');

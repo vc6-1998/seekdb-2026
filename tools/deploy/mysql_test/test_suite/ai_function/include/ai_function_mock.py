@@ -116,9 +116,13 @@ def serve(port):
                         scores[-1]['index'] = scores[0]['index']
                     if '/bad-score/' in self.path:
                         scores[0]['relevance_score'] = 'invalid'
+                    if '/bool-score/' in self.path:
+                        scores[0]['relevance_score'] = False
                     if '/missing-result/' in self.path:
                         scores.pop()
                     response = {'results': list(reversed(scores))}
+                    if '/bad-type/' in self.path:
+                        response = {'results': {}}
                 else:
                     if self.path.endswith('/api/generate'):
                         assert body.get('stream') is False
