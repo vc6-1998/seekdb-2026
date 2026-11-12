@@ -38,6 +38,7 @@ def start(port):
     work.mkdir(parents=True, exist_ok=True)
     stop(port)
     (work / 'requests.jsonl').write_text('')
+    (work / 'assertions.jsonl').write_text('')
     with (work / 'server.out').open('w') as output:
         process = subprocess.Popen([sys.executable, __file__, 'serve', str(port)],
                                    stdin=subprocess.DEVNULL, stdout=output, stderr=output,
@@ -179,8 +180,29 @@ def assert_requests(port, kind):
     elif kind == 'ollama-config':
         assert any(event['body'].get('options', {}).get('temperature') == 0.2
                    and event['body'].get('options', {}).get('num_predict') == 16 for event in events), events
+    elif kind in ('filtered', 'limit'):
+        values = [value for event in events for value in event['body'].get('input', [])]
+        assert values == (['third'] if kind == 'filtered' else ['first']), values
+    elif kind == 'no-requests':
+        assert not events, events
+    elif kind == 'multi-batch':
+        batches = [event['body']['input'] for event in events if 'input' in event['body']]
+        assert len(batches) >= 3 and any(len(batch) > 1 for batch in batches), batches
+        assert all(0 < len(batch) <= 64 and None not in batch for batch in batches), batches
+    elif kind == 'groups':
+        assert any(event['path'].endswith('/api/embed') and event['body'].get('dimensions') == 4
+                   and len(event['body']['input']) == 2 for event in events), events
+        assert any(event['path'].endswith('/embeddings') and event['body'].get('dimensions') == 3
+                   and len(event['body']['input']) == 2 for event in events), events
     else:
         raise ValueError(kind)
+    summary = {'assertion': kind, 'request_count': len(events), 'requests': [
+        {'path': event['path'], 'model': event['body'].get('model'),
+         'dimensions': event['body'].get('dimensions'),
+         'input_count': len(event['body'].get('input', []))}
+        for event in events]}
+    with (directory(port) / 'assertions.jsonl').open('a') as output:
+        output.write(json.dumps(summary) + '\n')
     print('mock_%s=ok' % kind)
 
 

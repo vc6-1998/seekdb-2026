@@ -1,0 +1,21 @@
+# Preserve ordinary JSON results, NULL paths and lazy CASE branches.
+connection default;
+--disable_warnings
+drop table if exists json_document_batch_regression;
+--enable_warnings
+create table json_document_batch_regression(id int primary key, doc longtext);
+insert into json_document_batch_regression values
+  (1,'{"a":[1,2]}'),(2,null),(3,'"quoted"'),(4,'123'),(5,'[]'),(6,'{broken');
+select id,json_length(doc) as members,json_unquote(json_extract(doc,'$')) as root
+  from json_document_batch_regression where id<6 order by id;
+select id,case when id=6 then 0 else json_length(doc) end as lazy_members
+  from json_document_batch_regression order by id;
+select json_length(doc,'$[') as null_length,json_extract(doc,'$[') as null_extract
+  from json_document_batch_regression where id=2;
+select id,json_extract(doc,null) as null_path
+  from json_document_batch_regression order by id;
+--error 3141
+select json_extract(doc,'$') from json_document_batch_regression where id=6;
+--error 3064
+select json_unquote(id) from json_document_batch_regression where id=1;
+drop table json_document_batch_regression;

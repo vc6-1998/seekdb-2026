@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SQL_ENG
+#include "ob_expr_json_batch_helper.h"
 #include "ob_expr_json_length.h"
 #include "ob_expr_json_func_helper.h"
 
@@ -170,6 +171,7 @@ int ObExprJsonLength::cg_expr(ObExprCGCtx &expr_cg_ctx, const ObRawExpr &raw_exp
   UNUSED(expr_cg_ctx);
   UNUSED(raw_expr);
   rt_expr.eval_func_ = eval_json_length;
+  rt_expr.eval_batch_func_ = eval_json_document_batch<>;
   return OB_SUCCESS;
 }
 

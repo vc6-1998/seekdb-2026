@@ -1,0 +1,39 @@
+drop table if exists json_document_batch_regression;
+create table json_document_batch_regression(id int primary key, doc longtext);
+insert into json_document_batch_regression values
+(1,'{"a":[1,2]}'),(2,null),(3,'"quoted"'),(4,'123'),(5,'[]'),(6,'{broken');
+select id,json_length(doc) as members,json_unquote(json_extract(doc,'$')) as root
+from json_document_batch_regression where id<6 order by id;
+id	members	root
+1	1	{"a": [1, 2]}
+2	NULL	NULL
+3	1	quoted
+4	1	123
+5	0	[]
+select id,case when id=6 then 0 else json_length(doc) end as lazy_members
+from json_document_batch_regression order by id;
+id	lazy_members
+1	1
+2	NULL
+3	1
+4	1
+5	0
+6	0
+select json_length(doc,'$[') as null_length,json_extract(doc,'$[') as null_extract
+from json_document_batch_regression where id=2;
+null_length	null_extract
+NULL	NULL
+select id,json_extract(doc,null) as null_path
+from json_document_batch_regression order by id;
+id	null_path
+1	NULL
+2	NULL
+3	NULL
+4	NULL
+5	NULL
+6	NULL
+select json_extract(doc,'$') from json_document_batch_regression where id=6;
+ERROR 22032: Invalid JSON text in argument.
+select json_unquote(id) from json_document_batch_regression where id=1;
+ERROR HY000: invalid type given for an argument
+drop table json_document_batch_regression;

@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SQL_ENG
+#include "ob_expr_json_batch_helper.h"
 #include "ob_expr_json_extract.h"
 #include "ob_expr_json_func_helper.h"
 #include "common/xml/ob_binary_aggregate.h"
@@ -126,13 +127,7 @@ int ObExprJsonExtract::eval_json_extract(const ObExpr &expr, ObEvalCtx &ctx, ObD
   }
 
   if (OB_UNLIKELY(OB_FAIL(ret))) {
-    if (ret == OB_ERR_INVALID_TYPE_FOR_JSON) {
-      LOG_USER_ERROR(OB_ERR_INVALID_TYPE_FOR_JSON, 1, "json_extract");
-    } else if (ret == OB_ERR_INVALID_JSON_CHARSET) {
-    } else {
-      ret = OB_ERR_INVALID_JSON_TEXT_IN_PARAM;
-      LOG_USER_ERROR(OB_ERR_INVALID_JSON_TEXT_IN_PARAM);
-    }
+    ret = normalize_json_extract_document_error(ret);
   } else if (is_null_result ==  false) {
     ObJsonSeekResult hit;
     ObJsonSeekResult hits;
@@ -216,6 +211,7 @@ int ObExprJsonExtract::cg_expr(ObExprCGCtx &expr_cg_ctx, const ObRawExpr &raw_ex
       rt_expr.eval_func_ = eval_json_extract_null;
   } else {
       rt_expr.eval_func_ = eval_json_extract;
+      rt_expr.eval_batch_func_ = eval_json_document_batch<common::OB_ERR_INVALID_JSON_TEXT_IN_PARAM>;
   }
   return OB_SUCCESS;
 }
