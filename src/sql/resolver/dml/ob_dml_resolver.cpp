@@ -4121,13 +4121,18 @@ int ObDMLResolver::resolve_file_table_item(const ParseNode &parse_tree,
     common::ObAccuracy accuracy(PRECISION_UNKNOWN_YET, SCALE_UNKNOWN_YET);
     ColumnItem *col_item = nullptr;
     switch (options.columns[i].type) {
+      case FileColumnType::NULL_VALUE: meta.set_null(); break;
       case FileColumnType::BIGINT: meta.set_int(); break;
       case FileColumnType::DOUBLE: meta.set_double(); break;
       case FileColumnType::BOOLEAN: meta.set_tinyint(); break;
       case FileColumnType::DATE: meta.set_date(); break;
-      case FileColumnType::DATETIME: meta.set_datetime(); break;
+      case FileColumnType::DATETIME:
+        meta.set_datetime();
+        accuracy.set_scale(options.columns[i].fractional_scale);
+        break;
       default:
         meta.set_varchar();
+        accuracy.set_length(options.columns[i].max_length);
         meta.set_collation_type(session_info_->get_local_collation_connection());
         meta.set_collation_level(CS_LEVEL_IMPLICIT);
         break;
@@ -4138,6 +4143,10 @@ int ObDMLResolver::resolve_file_table_item(const ParseNode &parse_tree,
     if (OB_FAIL(ob_write_string(*allocator_, inferred_name, column_name))) {
     } else if (OB_FAIL(resolve_function_table_column_item(*table_item, meta, accuracy, column_name,
                                                           OB_APP_MIN_COLUMN_ID + i, col_item))) {
+    } else if (options.columns[i].nullable) {
+      col_item->expr_->unset_result_flag(NOT_NULL_FLAG);
+    } else {
+      col_item->expr_->set_result_flag(NOT_NULL_FLAG);
     }
   }
   return ret;

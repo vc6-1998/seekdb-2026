@@ -1,0 +1,30 @@
+# owner: database-competition
+# owner group: SQL
+# description: Deterministic file schema inference using CSV; no later formats required.
+--disable_query_log
+let $TYPE_FILE = $OBSERVER_DIR/file_type_inference_regression.csv;
+write_file $TYPE_FILE;
+b,i,d,s,day,moment,missing
+TRUE,9223372036854775807,1.5,abc,2024-02-29,2024-02-29T23:59:59.123456,NULL
+false,-9223372036854775808,-2.5,longer,2000-02-29,2000-02-29 00:00:00,NULL
+EOF
+set session enable_file_sql=ON;
+--echo # Concrete types and microseconds
+eval select b,i,d,s,day,moment,missing from read_csv('$TYPE_FILE') order by day;
+--echo # All NULL remains nullable and does not contribute to aggregates
+eval select count(*) as rows_read,count(missing) as present,sum(missing) as total,sum(missing is null) as nulls from read_csv('$TYPE_FILE');
+--echo # Signed BIGINT boundaries remain exact
+eval select sum(i) as exact_sum,round(avg(d),2) as double_avg from read_csv('$TYPE_FILE');
+remove_file $TYPE_FILE;
+write_file $TYPE_FILE;
+number,moment,overflow
+true,2024-02-29,9223372036854775808
+2,2024-03-01T01:02:03.1,1
+3.5,2024-03-02 00:00:00.123456,2.5
+EOF
+--echo # Numeric and temporal widening; overflow text stays unchanged
+eval select number,moment,overflow from read_csv('$TYPE_FILE',sample_size=-1) order by number;
+eval select sum(number) as widened_sum,max(char_length(overflow)) as text_length from read_csv('$TYPE_FILE');
+remove_file $TYPE_FILE;
+set session enable_file_sql=OFF;
+--enable_query_log

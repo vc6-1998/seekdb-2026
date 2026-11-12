@@ -15,6 +15,8 @@
 #include "sql/engine/basic/ob_file_scan_utils.h"
 #include <algorithm>
 #include <cerrno>
+#include <charconv>
+#include <fast_float/fast_float.h>
 #include <climits>
 #include <cmath>
 #include <cstdlib>
@@ -57,23 +59,49 @@ bool file_utf8(const std::string &text)
   return true;
 }
 
+// Only decimal SQL-style numbers are candidates. Reject whitespace, hexadecimal,
+// non-finite tokens, partial exponents and embedded NUL without copying input.
+bool file_number(const std::string &text, bool &integral)
+{
+  size_t pos = 0;
+  if (!text.empty() && (text[0] == '+' || text[0] == '-')) { ++pos; }
+  const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+  size_t digits = 0;
+  while (pos < text.size() && digit(text[pos])) { ++pos; ++digits; }
+  integral = true;
+  if (pos < text.size() && text[pos] == '.') {
+    integral = false; ++pos;
+    while (pos < text.size() && digit(text[pos])) { ++pos; ++digits; }
+  }
+  if (digits == 0) { return false; }
+  if (pos < text.size() && (text[pos] == 'e' || text[pos] == 'E')) {
+    integral = false; ++pos;
+    if (pos < text.size() && (text[pos] == '+' || text[pos] == '-')) { ++pos; }
+    const size_t exponent_start = pos;
+    while (pos < text.size() && digit(text[pos])) { ++pos; }
+    if (pos == exponent_start) { return false; }
+  }
+  return pos == text.size();
+}
+
 bool file_date(const std::string &text, bool datetime)
 {
-  if (text.size() != (datetime ? 19 : 10) || text[4] != '-' || text[7] != '-') { return false; }
+  if ((!datetime && text.size() != 10)
+      || (datetime && text.size() != 19 && (text.size() < 21 || text.size() > 26))
+      || text[4] != '-' || text[7] != '-') { return false; }
+  if (datetime && ((text[10] != ' ' && text[10] != 'T') || text[13] != ':' || text[16] != ':'
+                  || (text.size() > 19 && text[19] != '.'))) { return false; }
   for (size_t i = 0; i < text.size(); ++i) {
-    if (i == 4 || i == 7 || (datetime && (i == 10 || i == 13 || i == 16))) { continue; }
+    if (i == 4 || i == 7 || (datetime && (i == 10 || i == 13 || i == 16 || i == 19))) { continue; }
     if (text[i] < '0' || text[i] > '9') { return false; }
   }
-  const int year = std::atoi(text.substr(0, 4).c_str());
-  const int month = std::atoi(text.substr(5, 2).c_str());
-  const int day = std::atoi(text.substr(8, 2).c_str());
+  const auto pair = [&](size_t offset) { return (text[offset] - '0') * 10 + text[offset + 1] - '0'; };
+  const int year = pair(0) * 100 + pair(2);
+  const int month = pair(5), day = pair(8);
   const int days[] = {0,31,28,31,30,31,30,31,31,30,31,30,31};
   if (year < 1 || month < 1 || month > 12 || day < 1
       || day > days[month] + (month == 2 && year % 4 == 0 && (year % 100 != 0 || year % 400 == 0))) { return false; }
-  return !datetime || ((text[10] == ' ' || text[10] == 'T') && text[13] == ':' && text[16] == ':'
-      && std::atoi(text.substr(11, 2).c_str()) < 24
-      && std::atoi(text.substr(14, 2).c_str()) < 60
-      && std::atoi(text.substr(17, 2).c_str()) < 60);
+  return !datetime || (pair(11) < 24 && pair(14) < 60 && pair(17) < 60);
 }
 
 std::string file_unique_name(const std::string &name, const std::vector<FileColumn> &columns)
@@ -116,24 +144,51 @@ const char *FileScanReader::type_name(FileColumnType type)
   return names[static_cast<int>(type)];
 }
 
+bool FileScanReader::parse_boolean(const std::string &text, bool &value)
+{
+  if (text.size() != 4 && text.size() != 5) { return false; }
+  const std::string lower = file_lower(text);
+  if (lower != "true" && lower != "false") { return false; }
+  value = lower == "true";
+  return true;
+}
+
+bool FileScanReader::parse_int64(const std::string &text, int64_t &value)
+{
+  bool integral = false;
+  if (!file_number(text, integral) || !integral) { return false; }
+  const char *begin = text.data() + (text[0] == '+');
+  const char *end = text.data() + text.size();
+  int64_t parsed = 0;
+  const auto result = std::from_chars(begin, end, parsed, 10);
+  if (result.ec != std::errc() || result.ptr != end) { return false; }
+  value = parsed;
+  return true;
+}
+
+bool FileScanReader::parse_double(const std::string &text, double &value)
+{
+  bool integral = false;
+  if (!file_number(text, integral)) { return false; }
+  const char *begin = text.data() + (text[0] == '+');
+  const char *end = text.data() + text.size();
+  double parsed = 0;
+  const auto result = fast_float::from_chars(begin, end, parsed);
+  if (result.ec != std::errc() || result.ptr != end || !std::isfinite(parsed)) { return false; }
+  value = parsed;
+  return true;
+}
+
 FileColumnType FileScanReader::classify(const std::string &text)
 {
-  if (text.empty()) { return FileColumnType::VARCHAR; }
-  const std::string lower = file_lower(text);
-  if (lower == "true" || lower == "false") { return FileColumnType::BOOLEAN; }
-  char *end = nullptr;
-  errno = 0;
-  std::strtoll(text.c_str(), &end, 10);
-  if (!errno && end == text.c_str() + text.size()) { return FileColumnType::BIGINT; }
-  // Integral overflow must not silently lose precision by becoming DOUBLE.
-  bool integral = true;
-  for (size_t i = (text[0] == '-' || text[0] == '+'); i < text.size(); ++i) {
-    integral &= text[i] >= '0' && text[i] <= '9';
-  }
-  if (!integral) {
-    errno = 0;
-    const double value = std::strtod(text.c_str(), &end);
-    if (!errno && std::isfinite(value) && end == text.c_str() + text.size()) { return FileColumnType::DOUBLE; }
+  bool boolean = false, integral = false;
+  int64_t integer = 0;
+  double floating = 0;
+  if (parse_boolean(text, boolean)) { return FileColumnType::BOOLEAN; }
+  if (file_number(text, integral)) {
+    // An out-of-range integer is text, never a silently rounded DOUBLE.
+    if (integral) { return parse_int64(text, integer) ? FileColumnType::BIGINT : FileColumnType::VARCHAR; }
+    return parse_double(text, floating) ? FileColumnType::DOUBLE : FileColumnType::VARCHAR;
   }
   if (file_date(text, false)) { return FileColumnType::DATE; }
   if (file_date(text, true)) { return FileColumnType::DATETIME; }
@@ -336,10 +391,12 @@ int FileScanReader::next(std::vector<FileCell> &cells)
 
 int FileScanReader::infer(FileScanOptions &options)
 {
+  // Inference is a fresh pass, even when the caller reuses a previous result.
+  options.columns.clear();
+  options.fingerprint.clear();
   FileScanReader reader;
   int ret = reader.open(options);
   if (OB_FAIL(ret)) { return ret; }
-  options.columns.clear();
   options.fingerprint = reader.options_.fingerprint;
   std::vector<FileCell> cells;
   if (options.format == "csv") {
@@ -352,19 +409,35 @@ int FileScanReader::infer(FileScanOptions &options)
       else {
         for (size_t i = 0; i < cells.size(); ++i) {
           options.columns[i].nullable |= cells[i].is_null;
-          if (!cells[i].is_null) { options.columns[i].type = widen(options.columns[i].type, classify(cells[i].text)); }
+          if (!cells[i].is_null) {
+            options.columns[i].max_length = std::max(options.columns[i].max_length,
+                                                     static_cast<int32_t>(cells[i].text.size()));
+            const auto type = classify(cells[i].text);
+            options.columns[i].type = widen(options.columns[i].type, type);
+            if (type == FileColumnType::DATETIME && cells[i].text.size() > 19) {
+              options.columns[i].fractional_scale = std::max<uint8_t>(
+                  options.columns[i].fractional_scale, cells[i].text.size() - 20);
+            }
+          }
         }
       }
     }
   } else { ret = OB_NOT_SUPPORTED; }
   if (ret == OB_ITER_END) { ret = reader.check_unchanged(); }
   if (OB_SUCC(ret) && options.columns.empty()) { ret = reader.fail(OB_INVALID_ARGUMENT, "no columns could be inferred"); }
+  if (OB_SUCC(ret)) {
+    for (auto &column : options.columns) {
+      if (column.type == FileColumnType::NULL_VALUE) { column.nullable = true; }
+      if (column.type != FileColumnType::DATETIME) { column.fractional_scale = 0; }
+      if (column.type != FileColumnType::VARCHAR) { column.max_length = 0; }
+    }
+  }
   return ret;
 }
 
 bool FileScanReader::is_encoded(const ObString &bytes)
 {
-  return bytes.length() >= 4 && std::memcmp(bytes.ptr(), "FSC1", 4) == 0;
+  return bytes.length() >= 4 && std::memcmp(bytes.ptr(), "FSC2", 4) == 0;
 }
 
 int FileScanReader::next_batch(std::vector<std::vector<FileCell>> &rows, size_t max_rows)
@@ -384,13 +457,13 @@ int FileScanReader::next_batch(std::vector<std::vector<FileCell>> &rows, size_t 
 
 int FileScanReader::encode(const FileScanOptions &options, ObIAllocator &allocator, ObString &encoded)
 {
-  std::string bytes("FSC1");
+  std::string bytes("FSC2");
   file_pack(bytes, options.path); file_pack(bytes, options.format); file_pack(bytes, options.fingerprint);
   file_pack(bytes, options.null_string);
   bytes.push_back(options.header); bytes.push_back(options.delimiter); bytes.push_back(options.quote); bytes.push_back(options.escape);
   file_pack(bytes, std::to_string(options.columns.size()));
   for (const auto &column : options.columns) {
-    file_pack(bytes, column.name); bytes.push_back(static_cast<char>(column.type)); bytes.push_back(column.nullable);
+    file_pack(bytes, column.name); bytes.push_back(static_cast<char>(column.type)); bytes.push_back(column.nullable); bytes.push_back(column.fractional_scale); file_pack(bytes, std::to_string(column.max_length));
   }
   if (bytes.size() > file_max_record) { return OB_SIZE_OVERFLOW; }
   return ob_write_string(allocator, ObString(static_cast<int32_t>(bytes.size()), bytes.data()), encoded);
@@ -399,7 +472,7 @@ int FileScanReader::encode(const FileScanOptions &options, ObIAllocator &allocat
 int FileScanReader::decode(const ObString &encoded, FileScanOptions &options)
 {
   size_t pos = 4;
-  if (encoded.length() < 4 || std::memcmp(encoded.ptr(), "FSC1", 4) != 0
+  if (encoded.length() < 4 || std::memcmp(encoded.ptr(), "FSC2", 4) != 0
       || !file_unpack(encoded, pos, options.path) || !file_unpack(encoded, pos, options.format)
       || !file_unpack(encoded, pos, options.fingerprint) || !file_unpack(encoded, pos, options.null_string)
       || pos + 4 > static_cast<size_t>(encoded.length())) { return OB_INVALID_DATA; }
@@ -421,13 +494,22 @@ int FileScanReader::decode(const ObString &encoded, FileScanOptions &options)
   std::set<std::string> names;
   for (long i = 0; i < count; ++i) {
     FileColumn column;
-    if (!file_unpack(encoded, pos, column.name) || pos + 2 > static_cast<size_t>(encoded.length())) { return OB_INVALID_DATA; }
+    if (!file_unpack(encoded, pos, column.name) || pos + 3 > static_cast<size_t>(encoded.length())) { return OB_INVALID_DATA; }
     const unsigned char type = encoded.ptr()[pos++];
     const unsigned char nullable = encoded.ptr()[pos++];
+    const unsigned char scale = encoded.ptr()[pos++];
+    std::string length_text;
+    int64_t max_length = 0;
+    if (!file_unpack(encoded, pos, length_text) || !parse_int64(length_text, max_length)
+        || max_length < 0 || max_length > file_max_record
+        || (type != static_cast<unsigned char>(FileColumnType::VARCHAR) && max_length != 0)) {
+      return OB_INVALID_DATA;
+    }
     if (column.name.empty() || !file_utf8(column.name)
         || type > static_cast<unsigned char>(FileColumnType::DATETIME) || nullable > 1
+        || scale > 6 || (type != static_cast<unsigned char>(FileColumnType::DATETIME) && scale != 0)
         || !names.insert(file_lower(column.name)).second) { return OB_INVALID_DATA; }
-    column.type = static_cast<FileColumnType>(type); column.nullable = nullable != 0;
+    column.type = static_cast<FileColumnType>(type); column.nullable = nullable != 0; column.fractional_scale = scale; column.max_length = max_length;
     options.columns.push_back(column);
   }
   return pos == static_cast<size_t>(encoded.length()) ? OB_SUCCESS : OB_INVALID_DATA;

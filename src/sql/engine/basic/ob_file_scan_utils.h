@@ -37,10 +37,12 @@ struct FileCell {
 };
 
 struct FileColumn {
-  FileColumn() : name(), type(FileColumnType::NULL_VALUE), nullable(false) {}
+  FileColumn() : name(), type(FileColumnType::NULL_VALUE), nullable(false), fractional_scale(0), max_length(0) {}
   std::string name;
   FileColumnType type;
   bool nullable;
+  uint8_t fractional_scale;
+  int32_t max_length;
 };
 
 struct FileScanOptions {
@@ -73,7 +75,12 @@ public:
   static int validate_path(const common::ObString &root, const std::string &path,
                            std::string &canonical, bool pattern = false);
   static const char *type_name(FileColumnType type);
+  // Strict ASCII tokens, independent of the process locale. NULL is supplied
+  // by the format reader; empty quoted strings remain VARCHAR.
   static FileColumnType classify(const std::string &text);
+  static bool parse_boolean(const std::string &text, bool &value);
+  static bool parse_int64(const std::string &text, int64_t &value);
+  static bool parse_double(const std::string &text, double &value);
   static FileColumnType widen(FileColumnType left, FileColumnType right);
   static std::string fingerprint(const struct stat &status);
   static int encode(const FileScanOptions &options, common::ObIAllocator &allocator,

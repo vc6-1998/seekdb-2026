@@ -22,10 +22,6 @@
 #include "sql/session/ob_basic_session_info.h"
 #include "share/system_variable/ob_sys_var_class_type.h"
 #include "common/timezone/ob_time_convert.h"
-#include <cerrno>
-#include <cmath>
-#include <cstdlib>
-#include <strings.h>
 
 
 namespace oceanbase
@@ -169,38 +165,21 @@ int ObFunctionTableOp::inner_get_next_row_file()
         datum.set_null();
       } else {
         const ObObjType type = expr->datum_meta_.type_;
+        bool boolean = false;
+        const bool is_boolean = FileScanReader::parse_boolean(cell.text, boolean);
         if (FileColumnType::BOOLEAN == file_options_.columns[column_idx].type) {
-          if (0 == ::strcasecmp(cell.text.c_str(), "true")) {
-            datum.set_bool(true);
-          } else if (0 == ::strcasecmp(cell.text.c_str(), "false")) {
-            datum.set_bool(false);
-          } else {
-            ret = OB_INVALID_DATA;
-          }
+          if (!is_boolean) { ret = OB_INVALID_DATA; }
+          else { datum.set_bool(boolean); }
         } else if (ob_is_integer_type(type)) {
-          char *end = nullptr;
-          errno = 0;
-          const bool boolean_text = 0 == ::strcasecmp(cell.text.c_str(), "true") || 0 == ::strcasecmp(cell.text.c_str(), "false");
-          const int64_t value = boolean_text ? (0 == ::strcasecmp(cell.text.c_str(), "true"))
-              : std::strtoll(cell.text.c_str(), &end, 10);
-          if (boolean_text) { end = const_cast<char *>(cell.text.c_str() + cell.text.size()); }
-          if (errno != 0 || end != cell.text.c_str() + cell.text.size()) {
-            ret = OB_INVALID_DATA;
-          } else {
-            datum.set_int(value);
-          }
+          int64_t value = 0;
+          if (is_boolean) { value = boolean; }
+          else if (!FileScanReader::parse_int64(cell.text, value)) { ret = OB_INVALID_DATA; }
+          if (OB_SUCC(ret)) { datum.set_int(value); }
         } else if (ObDoubleType == type || ObFloatType == type) {
-          char *end = nullptr;
-          errno = 0;
-          const bool boolean_text = 0 == ::strcasecmp(cell.text.c_str(), "true") || 0 == ::strcasecmp(cell.text.c_str(), "false");
-          const double value = boolean_text ? (0 == ::strcasecmp(cell.text.c_str(), "true"))
-              : std::strtod(cell.text.c_str(), &end);
-          if (boolean_text) { end = const_cast<char *>(cell.text.c_str() + cell.text.size()); }
-          if (errno != 0 || end != cell.text.c_str() + cell.text.size() || !std::isfinite(value)) {
-            ret = OB_INVALID_DATA;
-          } else {
-            datum.set_double(value);
-          }
+          double value = 0;
+          if (is_boolean) { value = boolean; }
+          else if (!FileScanReader::parse_double(cell.text, value)) { ret = OB_INVALID_DATA; }
+          if (OB_SUCC(ret)) { datum.set_double(value); }
         } else if (ObDateType == type) {
           int32_t value = 0;
           if (OB_FAIL(ObTimeConverter::str_to_date(
