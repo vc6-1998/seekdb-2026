@@ -1,0 +1,57 @@
+connection default;
+--exec python3 mysql_test/test_suite/ai_function/include/ai_function_mock.py start 19132
+--error 0,11112
+call DBMS_AI_SERVICE.DROP_AI_MODEL_ENDPOINT('complete_regression_ep');
+--error 0,11118
+call DBMS_AI_SERVICE.DROP_AI_MODEL('complete_regression');
+call DBMS_AI_SERVICE.CREATE_AI_MODEL('complete_regression', '{"type":"completion","model_name":"mock-complete"}');
+call DBMS_AI_SERVICE.CREATE_AI_MODEL_ENDPOINT('complete_regression_ep',
+  '{"ai_model_name":"complete_regression","url":"http://127.0.0.1:19132/v1/chat/completions","access_key":"mock-key","provider":"openai"}');
+select json_unquote(ai_complete('complete_regression','plain')) as plain_prompt;
+select json_unquote(ai_complete('complete_regression','null config',null)) as null_config;
+select json_unquote(ai_complete('complete_regression','text config','{"temperature":0.2,"max_tokens":16}')) as text_config;
+select json_unquote(ai_complete('complete_regression','json config',json_object('temperature',0.2,'max_tokens',16))) as json_config;
+select json_unquote(ai_complete('complete_regression',ai_prompt('nested {0}',ai_prompt('{0}/{0}','世界')))) as structured_prompt;
+--exec python3 mysql_test/test_suite/ai_function/include/ai_function_mock.py assert 19132 config
+--disable_warnings
+drop table if exists ai_complete_lob_regression;
+--enable_warnings
+create table ai_complete_lob_regression(content longtext);
+insert into ai_complete_lob_regression values(repeat('x',70000));
+select char_length(json_unquote(ai_complete('complete_regression',content,null))) as long_prompt_length
+  from ai_complete_lob_regression;
+insert into ai_complete_lob_regression values(null);
+--error 1210
+select ai_complete('complete_regression',content) from ai_complete_lob_regression where content is null;
+drop table ai_complete_lob_regression;
+--error 1210
+select ai_complete('complete_regression','x','[]');
+--error 1210
+select ai_complete('complete_regression','x',json_array(1,2));
+--error 3141
+select ai_complete('complete_regression','x','{broken');
+--error 5083
+select ai_complete('complete_regression',null);
+
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('complete_regression_ep', '{"url":"http://127.0.0.1:19132/bad-type/v1/chat/completions"}');
+--error 4070
+select ai_complete('complete_regression','x');
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('complete_regression_ep', '{"url":"http://127.0.0.1:19132/empty/v1/chat/completions"}');
+--error 4070
+select ai_complete('complete_regression','x');
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('complete_regression_ep', '{"url":"http://127.0.0.1:19132/missing/v1/chat/completions"}');
+--error 4070
+select ai_complete('complete_regression','x');
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('complete_regression_ep', '{"url":"http://127.0.0.1:19132/root-array/v1/chat/completions"}');
+--error 4070
+select ai_complete('complete_regression','x');
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('complete_regression_ep', '{"url":"http://127.0.0.1:19132/invalid-json/v1/chat/completions"}');
+--error 3140
+select ai_complete('complete_regression','x');
+call DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('complete_regression_ep', '{"url":"http://127.0.0.1:19132/http-error/v1/chat/completions"}');
+--error 4216
+select ai_complete('complete_regression','x');
+select 1 as server_still_running;
+call DBMS_AI_SERVICE.DROP_AI_MODEL_ENDPOINT('complete_regression_ep');
+call DBMS_AI_SERVICE.DROP_AI_MODEL('complete_regression');
+--exec python3 mysql_test/test_suite/ai_function/include/ai_function_mock.py stop 19132

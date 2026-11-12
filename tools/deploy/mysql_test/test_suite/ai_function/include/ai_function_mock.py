@@ -139,6 +139,8 @@ def serve(port):
                         response = {}
                 if '/http-error/' in self.path:
                     status, response = 400, {'error': {'message': 'injected failure'}}
+                if '/root-array/' in self.path:
+                    response = []
             except AssertionError:
                 status, response = 400, {'error': {'message': 'invalid request protocol'}}
             event = {'path': self.path, 'body': body, 'status': status,
@@ -146,7 +148,8 @@ def serve(port):
             with lock:
                 with (directory(port) / 'requests.jsonl').open('a') as output:
                     output.write(json.dumps(event, ensure_ascii=False) + '\n')
-            payload = json.dumps(response, ensure_ascii=False).encode('utf-8')
+            payload = (b'{broken' if '/invalid-json/' in self.path else
+                       json.dumps(response, ensure_ascii=False).encode('utf-8'))
             self.send_response(status)
             self.send_header('Content-Type', 'application/json')
             self.send_header('Content-Length', str(len(payload)))
