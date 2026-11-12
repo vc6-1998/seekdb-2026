@@ -4,6 +4,10 @@
 #include "common/mysqlclient/ob_mysql_transaction.h"
 #include "share/json/ob_json_helper.h"
 #include "lib/time/ob_time_utility.h"
+#include "common/object/ob_obj_type.h"
+#include "common/number/ob_number_v2.h"
+#include "common/timezone/ob_time_convert.h"
+#include <limits>
 #include <atomic>
 #include <mutex>
 #include <set>
@@ -17,7 +21,7 @@ namespace {
 const char *TASK="oceanbase.__all_ai_column_task";
 std::atomic<uint64_t> owners{0};
 struct Task {
-  uint64_t tid=0,cid=0;int64_t version=0,state=0,retries=0,max_retries=0,length=0;
+  uint64_t tid=0,cid=0;int64_t version=0,state=0,retries=0,max_retries=0,length=0,type=0;
   bool due=false;std::string pk,request,db,table,column,call,result,info;
 };
 std::string txt(const ObString &s) { return std::string(s.ptr()?s.ptr():"",s.length()); }
@@ -33,8 +37,8 @@ int write(ObISQLClient &client,const std::string &sql,int64_t *changed=nullptr) 
   int64_t n=0;int ret=client.write(sql.c_str(),n);if(changed) *changed=n;return ret;
 }
 int read_tasks(ObISQLClient &client,const Task &group,std::vector<Task> &tasks) {
-  std::string sql="SELECT t.column_id,t.definition_version,t.state,t.retry_count,t.max_retries,t.database_name,t.table_name,t.column_name,CAST(t.call_sql AS CHAR) AS call_sql,CAST(t.result_value AS CHAR) AS result_value,t.eligible_ts<=NOW(6) AS due,c.ai_column_info,c.data_length FROM "+std::string(TASK)
-    +" t LEFT JOIN oceanbase.__all_column c ON c.table_id=t.table_id AND c.column_id=t.column_id WHERE t."
+  std::string sql="SELECT t.column_id,t.definition_version,t.state,t.retry_count,t.max_retries,t.database_name,t.table_name,t.column_name,CAST(t.call_sql AS CHAR) AS call_sql,CAST(t.result_value AS CHAR) AS result_value,t.eligible_ts<=NOW(6) AS due,CASE WHEN d.in_recyclebin=0 AND d.database_name<>'__recyclebin' THEN c.ai_column_info END AS ai_column_info,c.data_length,c.data_type FROM "+std::string(TASK)
+    +" t LEFT JOIN oceanbase.__all_column c ON c.table_id=t.table_id AND c.column_id=t.column_id LEFT JOIN oceanbase.__all_table b ON b.table_id=t.table_id LEFT JOIN oceanbase.__all_database d ON d.database_id=b.database_id WHERE t."
     +group_where(group)+" ORDER BY t.column_id";
   ObISQLClient::ReadResult result;int ret=client.read(result,sql.c_str());
   if(OB_FAIL(ret) || !result.get_result()) return OB_FAIL(ret)?ret:OB_ERR_UNEXPECTED;
@@ -47,6 +51,7 @@ int read_tasks(ObISQLClient &client,const Task &group,std::vector<Task> &tasks) 
        || OB_FAIL(field(r,"database_name",t.db)) || OB_FAIL(field(r,"table_name",t.table))
        || OB_FAIL(field(r,"column_name",t.column)) || OB_FAIL(field(r,"call_sql",t.call,true))
        || OB_FAIL(field(r,"result_value",t.result,true)) || OB_FAIL(field(r,"ai_column_info",t.info,true))) break;
+    if(!t.info.empty() && OB_FAIL(r.get_int("data_type",t.type))) break;
     int len_ret=r.get_int("data_length",t.length);if(len_ret!=OB_SUCCESS && len_ret!=OB_ERR_NULL_VALUE) {ret=len_ret;break;}
     t.cid=cid;t.due=due!=0;tasks.push_back(std::move(t));
   }
@@ -58,13 +63,37 @@ int validate_result(const Task &task,const AiColumnDefinition &def,ObIAllocator 
   if(def.result_type=="CHAR") return task.length>0 && s.size()>static_cast<size_t>(task.length) ? OB_ERR_DATA_TOO_LONG : OB_SUCCESS;
   if(def.result_type=="SIGNED" || def.result_type=="UNSIGNED") {
     if(s.empty()) return OB_INVALID_DATA;char *end=nullptr;errno=0;
-    if(def.result_type=="UNSIGNED") {if(s[0]=='-') return OB_INVALID_DATA;std::strtoull(s.c_str(),&end,10);}
-    else std::strtoll(s.c_str(),&end,10);
+    const bool uns=def.result_type=="UNSIGNED";
+    const int width[]={8,16,24,32,64};
+    const int index=task.type-(uns?ObUTinyIntType:ObTinyIntType);
+    if(index<0 || index>=5) return OB_INVALID_DATA;
+    if(uns) {
+      if(s[0]=='-') return OB_INVALID_DATA;
+      uint64_t n=std::strtoull(s.c_str(),&end,10);
+      if(width[index]<64 && n>=(uint64_t(1)<<width[index])) return OB_INVALID_DATA;
+    } else {
+      int64_t n=std::strtoll(s.c_str(),&end,10);
+      if(width[index]<64 && (n<-(int64_t(1)<<(width[index]-1)) || n>=(int64_t(1)<<(width[index]-1)))) return OB_INVALID_DATA;
+    }
     return errno || end!=s.c_str()+s.size() ? OB_INVALID_DATA:OB_SUCCESS;
   }
-  if(def.result_type.rfind("DECIMAL",0)==0) {
+  if(def.result_type.rfind("DECIMAL",0)==0 || def.result_type=="FLOAT" || def.result_type=="DOUBLE") {
     char *end=nullptr;errno=0;long double value=std::strtold(s.c_str(),&end);
-    return s.empty() || errno || end!=s.c_str()+s.size() || !std::isfinite(value) ? OB_INVALID_DATA:OB_SUCCESS;
+    if(s.empty() || errno || end!=s.c_str()+s.size() || !std::isfinite(value)) return OB_INVALID_DATA;
+    if((task.type==ObUNumberType || task.type==ObUFloatType || task.type==ObUDoubleType) && value<0) return OB_INVALID_DATA;
+    if(def.result_type=="FLOAT") return std::fabs(value)>std::numeric_limits<float>::max()?OB_INVALID_DATA:OB_SUCCESS;
+    if(def.result_type=="DOUBLE") return std::fabs(value)>std::numeric_limits<double>::max()?OB_INVALID_DATA:OB_SUCCESS;
+    int precision=0,scale=0;
+    if(sscanf(def.result_type.c_str(),"DECIMAL(%d,%d)",&precision,&scale)!=2 || precision<scale) return OB_INVALID_DATA;
+    number::ObNumber n,limit;std::string bound="1"+std::string(precision-scale,'0');
+    int ret=n.from(s.data(),s.size(),alloc);
+    if(OB_SUCC(ret)) ret=n.round(scale);
+    if(OB_SUCC(ret)) ret=limit.from(bound.data(),bound.size(),alloc);
+    if(OB_FAIL(ret) || n.abs_compare(limit)>=0) return OB_INVALID_DATA;
+  }
+  if(def.result_type=="DATETIME") {
+    ObTimeConvertCtx ctx(nullptr,false);int64_t value=0;
+    if(OB_SUCCESS!=ObTimeConverter::str_to_datetime(ObString(s.size(),s.data()),ctx,value) || value<=0) return OB_INVALID_DATA;
   }
   if(def.result_type=="JSON" || def.embedding) {
     share::ObJsonReaderHelper reader(alloc);ObJsonNode *root=nullptr;
@@ -85,6 +114,31 @@ int call(ObMySQLProxy &proxy,Task &t) {
   if(OB_FAIL(result.get_result()->next())) return ret;
   return field(*result.get_result(),"result_value",t.result);
 }
+// Discover only new schema versions. Existing rows are reconciled with the
+// same transactional RETRY path as SQL users; unchanged fingerprints do no work.
+int reconcile_definitions(ObMySQLProxy &proxy) {
+  static std::mutex mutex;
+  static int64_t version=0,table_id=0,column_id=0,next_scan=0;
+  std::unique_lock<std::mutex> lock(mutex,std::try_to_lock);
+  if(!lock.owns_lock() || ObTimeUtility::current_time()<next_scan) return OB_SUCCESS;
+  int ret=OB_SUCCESS;int64_t v=0,t=0,c=0;std::string db,table,column,info;
+  {
+    const std::string sql="SELECT a.definition_version,a.table_id,a.column_id,a.ai_column_info,a.column_name,t.table_name,d.database_name FROM oceanbase.__all_ai_column a JOIN oceanbase.__all_table t ON t.table_id=a.table_id JOIN oceanbase.__all_database d ON d.database_id=t.database_id WHERE d.in_recyclebin=0 AND d.database_name<>'__recyclebin' AND (a.definition_version,a.table_id,a.column_id)>("
+      +std::to_string(version)+","+std::to_string(table_id)+","+std::to_string(column_id)+") ORDER BY a.definition_version,a.table_id,a.column_id LIMIT 1";
+    ObISQLClient::ReadResult result;if(OB_FAIL(proxy.read(result,sql.c_str()))) return ret;
+    if(!result.get_result()) return OB_ERR_UNEXPECTED;
+    auto &r=*result.get_result();ret=r.next();
+    if(ret==OB_ITER_END) {next_scan=ObTimeUtility::current_time()+1000000;return OB_SUCCESS;}
+    if(OB_FAIL(ret) || OB_FAIL(r.get_int("definition_version",v)) || OB_FAIL(r.get_int("table_id",t)) || OB_FAIL(r.get_int("column_id",c))
+       || OB_FAIL(field(r,"ai_column_info",info)) || OB_FAIL(field(r,"column_name",column)) || OB_FAIL(field(r,"table_name",table)) || OB_FAIL(field(r,"database_name",db))) return ret;
+  }
+  const auto spec=AiColumnSQL::ident(AiColumnSQL::spec_name(c));
+  ret=write(proxy,"ALTER TABLE "+AiColumnSQL::ident(db)+"."+AiColumnSQL::ident(table)+" RETRY AI COLUMN "+AiColumnSQL::ident(column)
+    +" WHERE "+spec+" IS NULL OR "+spec+"<>SHA2("+AiColumnSQL::quote(info)+",256)");
+  if(OB_SUCC(ret) || ret==OB_TABLE_NOT_EXIST || ret==OB_ERR_OPERATION_ON_RECYCLE_OBJECT) {version=v;table_id=t;column_id=c;}
+  else next_scan=ObTimeUtility::current_time()+1000000;
+  return ret;
+}
 int publish(ObMySQLProxy &proxy,const Task &group,const std::vector<Task> &tasks,const std::string &owner) {
   int ret=OB_SUCCESS;ObMySQLTransaction tx;if(OB_FAIL(tx.start(&proxy))) return ret;
   ObArenaAllocator alloc("AiColPublish");
@@ -93,11 +147,12 @@ int publish(ObMySQLProxy &proxy,const Task &group,const std::vector<Task> &tasks
   for(const auto &t:tasks) {
     AiColumnDefinition def;if(t.info.empty() || OB_FAIL(def.load(ObString(t.info.size(),t.info.data()),alloc))) {ret=OB_ERR_UNEXPECTED;break;}
     if(!first) sql+=",";first=false;
-    const std::string converted=def.embedding?AiColumnSQL::quote(t.result):"CAST("+AiColumnSQL::quote(t.result)+" AS "+def.result_type+")";
+    const bool implicit=def.embedding || def.result_type=="FLOAT" || def.result_type=="DOUBLE";
+    const std::string converted=implicit?AiColumnSQL::quote(t.result):"CAST("+AiColumnSQL::quote(t.result)+" AS "+def.result_type+")";
     sql+=AiColumnSQL::ident(t.column)+"="+(t.state==4?converted:"NULL")
       +","+AiColumnSQL::ident(AiColumnSQL::state_name(t.cid))+"="+(t.state==4?"1":"2");
     guards+=" AND "+AiColumnSQL::ident(AiColumnSQL::request_name(t.cid))+"="+AiColumnSQL::quote(t.request)
-      +" AND "+AiColumnSQL::ident(AiColumnSQL::spec_name(t.cid))+"="+AiColumnSQL::quote(std::to_string(t.version))
+      +" AND "+AiColumnSQL::ident(AiColumnSQL::spec_name(t.cid))+"="+"SHA2("+AiColumnSQL::quote(t.info)+",256)"
       +" AND EXISTS (SELECT 1 FROM oceanbase.__all_column c WHERE c.table_id="+std::to_string(t.tid)
       +" AND c.column_id="+std::to_string(t.cid)+" AND c.ai_column_info="+AiColumnSQL::quote(t.info)+")";
   }
@@ -122,6 +177,9 @@ int AiColumnSQL::worker_round(ObMySQLProxy &proxy) {
     }
   }
 
+  const int reconcile_ret=reconcile_definitions(proxy);
+  if(reconcile_ret!=OB_SUCCESS) LOG_WARN("AI definition reconciliation deferred",K(reconcile_ret));
+
   {
     ObISQLClient::ReadResult result;
     const std::string sql="SELECT table_id,rowkey_predicate,request_id FROM "+std::string(TASK)
@@ -141,7 +199,7 @@ int AiColumnSQL::worker_round(ObMySQLProxy &proxy) {
     const int end=tx.end(OB_SUCC(ret));if(OB_SUCC(ret)) ret=end;if(OB_FAIL(ret)) return ret;if(n==0) return OB_ITER_END;
   }
   std::vector<Task> tasks;
-  if(OB_FAIL(read_tasks(proxy,group,tasks))) return ret;
+  if(OB_FAIL(read_tasks(proxy,group,tasks))) { LOG_WARN("AI task group read failed",K(ret));return ret; }
   if(tasks.empty()) return OB_ITER_END;
   group.db=tasks[0].db;group.table=tasks[0].table;
   bool terminal=true,missing=false;
@@ -151,6 +209,11 @@ int AiColumnSQL::worker_round(ObMySQLProxy &proxy) {
     if(!t.due) {terminal=false;continue;}
     ObArenaAllocator alloc("AiColCall");AiColumnDefinition def;
     int attempt=def.load(ObString(t.info.size(),t.info.data()),alloc);
+    // Keep every member's lease alive while a group is evaluated sequentially.
+    // Do not start another HTTP request after losing even part of the group.
+    int64_t owned=0;
+    if(OB_FAIL(write(proxy,"UPDATE "+std::string(TASK)+" SET lease_until=GREATEST(DATE_ADD(NOW(6),INTERVAL 120 SECOND),DATE_ADD(lease_until,INTERVAL 1 MICROSECOND)) WHERE "+group_where(group)+" AND owner="+quote(owner)+" AND lease_until>NOW(6)",&owned))) return ret;
+    if(owned!=static_cast<int64_t>(tasks.size())) return OB_ITER_END;
     if(OB_SUCCESS==attempt) attempt=call(proxy,t);
     if(OB_SUCCESS==attempt) attempt=validate_result(t,def,alloc);
     if(OB_SUCCESS==attempt) t.state=4;

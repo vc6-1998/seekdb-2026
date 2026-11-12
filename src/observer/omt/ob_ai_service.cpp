@@ -74,7 +74,12 @@ void ObAiService::run1()
   lib::set_thread_name("AiColumnWork");
   while (!has_set_stop()) {
     int ret = GCTX.sql_proxy_ ? sql::AiColumnSQL::worker_round(*GCTX.sql_proxy_) : OB_NOT_INIT;
-    if (ret != OB_SUCCESS) { ob_usleep(100000); }
+    if (ret != OB_SUCCESS) {
+      if (ret != OB_ITER_END && ret != OB_NOT_INIT && REACH_TIME_INTERVAL(1000000)) {
+        LOG_WARN("AI column background round deferred", K(ret));
+      }
+      ob_usleep(100000);
+    }
   }
 }
 void ObAiService::destroy()

@@ -10,7 +10,7 @@
 namespace oceanbase {
 namespace common { class ObMySQLProxy; }
 namespace share { namespace schema {
-class ObColumnSchemaV2; class ObTableSchema; class AlterColumnSchema; class AlterTableSchema;
+class ObSchemaGetterGuard; class ObColumnSchemaV2; class ObTableSchema; class AlterColumnSchema; class AlterTableSchema;
 }}
 namespace sql {
 class ObSQLSessionInfo; class ObExecContext; class ObTableModifyOp;
@@ -35,7 +35,7 @@ public:
   };
   static bool internal();
   static int resolve_definition(const ParseNode &, share::schema::ObColumnSchemaV2 &,
-                                ObSQLSessionInfo &, common::ObIAllocator &);
+                                ObSQLSessionInfo &, share::schema::ObSchemaGetterGuard &, common::ObIAllocator &);
   static int prepare_table(share::schema::ObTableSchema &, common::ObIAllocator &);
   static int prepare_alter(share::schema::AlterColumnSchema &, const share::schema::ObTableSchema &,
                            share::schema::AlterTableSchema &, common::ObIAllocator &);

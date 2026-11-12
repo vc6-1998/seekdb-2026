@@ -1968,7 +1968,7 @@ int ObDDLResolver::resolve_column_definition(ObColumnSchemaV2 &column,
     }
   }
   if (OB_SUCC(ret) && node->num_child_ == 6) {
-    ret = AiColumnSQL::resolve_definition(*node, column, *session_info_, *allocator_);
+    ret = AiColumnSQL::resolve_definition(*node, column, *session_info_, *schema_checker_->get_schema_guard(), *allocator_);
   }
   return ret;
 }

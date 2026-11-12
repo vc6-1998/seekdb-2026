@@ -107,7 +107,7 @@ int AiColumnSQL::retry(ObExecContext &ctx,uint64_t tid,uint64_t cid,const ObStri
   std::string request="retry-"+std::to_string(ObTimeUtility::current_time())+"-"+std::to_string(++serial);
   const std::string target=ident(value(db->get_database_name_str()))+"."+ident(value(table->get_table_name_str()));
   auto write_sql=[&](const std::string &sql) {int64_t n=0;int ret=conn->execute_write(ObString(sql.size(),sql.data()),n);if(OB_FAIL(ret))LOG_ERROR("AI retry nested write failed",K(ret));return ret;};
-  if(OB_SUCC(ret))ret=write_sql("UPDATE "+target+" SET "+ident(value(col->get_column_name_str()))+"=NULL,"+ident(state_name(cid))+"=0,"+ident(request_name(cid))+"="+quote(request)+","+ident(spec_name(cid))+"="+quote(std::to_string(col->get_schema_version()))+" WHERE "+value(where));
+  if(OB_SUCC(ret))ret=write_sql("UPDATE "+target+" SET "+ident(value(col->get_column_name_str()))+"=NULL,"+ident(state_name(cid))+"=0,"+ident(request_name(cid))+"="+quote(request)+","+ident(spec_name(cid))+"="+"SHA2("+quote(value(col->get_ai_column_info()))+",256) WHERE "+value(where));
   std::string config=def.config_sql;
   if(!def.embedding)config="JSON_SET(COALESCE("+config+",JSON_OBJECT()),'$.system_prompt',"+quote(def.contract)+")";
   const std::string prefix="SELECT CAST("+(def.embedding?std::string("AI_EMBED("):std::string("AI_COMPLETE("))+def.model_sql+", CONVERT(";

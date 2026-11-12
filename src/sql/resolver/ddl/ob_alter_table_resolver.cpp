@@ -3460,7 +3460,7 @@ int ObAlterTableResolver::resolve_add_column(const ParseNode &node, ObColumnName
         }
         //add column
         if (OB_SUCC(ret)) {
-          if (OB_FAIL(alter_table_stmt->add_column(alter_column_schema))) {
+          if (!alter_column_schema.is_ai_column() && OB_FAIL(alter_table_stmt->add_column(alter_column_schema))) {
           } else if (FALSE_IT(alter_table_stmt->set_sql_mode(session_info_->get_sql_mode()))) {
           }
         }
@@ -4081,6 +4081,10 @@ int ObAlterTableResolver::resolve_modify_column(const ParseNode &node,
         if (OB_SUCC(ret)) {
           if (OB_FAIL(check_column_in_part_key(*table_schema_, *origin_col_schema, alter_column_schema))) {
           }
+        }
+        if (OB_SUCC(ret) && alter_column_schema.is_ai_column()) {
+          ret = AiColumnSQL::prepare_alter(alter_column_schema, *table_schema_,
+              alter_table_stmt->get_alter_table_arg().alter_table_schema_, *allocator_);
         }
         if (OB_SUCC(ret)) {
           if (OB_FAIL(alter_table_stmt->add_column(alter_column_schema))) {

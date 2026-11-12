@@ -75,7 +75,7 @@ int enqueue(ObTableModifyOp &op,const ObTableSchema &table,const std::string &db
   std::string sql="UPDATE "+target+" SET "+AiColumnSQL::ident(text(col.get_column_name_str()))+"=NULL, "
     +AiColumnSQL::ident(AiColumnSQL::state_name(cid))+"=0, "+AiColumnSQL::ident(AiColumnSQL::request_name(cid))+"="
     +AiColumnSQL::quote(request)+", "+AiColumnSQL::ident(AiColumnSQL::spec_name(cid))+"="
-    +AiColumnSQL::quote(std::to_string(col.get_schema_version()))+" WHERE "+pk;
+    +"SHA2("+AiColumnSQL::quote(text(col.get_ai_column_info()))+",256) WHERE "+pk;
   if(OB_FAIL(write(op,sql))) return ret;
   sql="REPLACE INTO oceanbase.__all_ai_column_task (table_id,rowkey_hash,rowkey_predicate,column_id,request_id,definition_version,"
       "column_name,database_name,table_name,call_sql,state,retry_count,max_retries,eligible_ts) SELECT "
