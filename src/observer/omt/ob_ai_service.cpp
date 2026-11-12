@@ -73,6 +73,13 @@ void ObAiService::run1()
 {
   lib::set_thread_name("AiColumnWork");
   while (!has_set_stop()) {
+    // System tables become readable before user schemas finish loading. Match
+    // other native background services: missing metadata is authoritative only
+    // after bootstrap and the server's runtime metadata readiness barrier.
+    if (GCTX.in_bootstrap_ || GCTX.start_service_time_ <= 0) {
+      ob_usleep(100000);
+      continue;
+    }
     int ret = GCTX.sql_proxy_ ? sql::AiColumnSQL::worker_round(*GCTX.sql_proxy_) : OB_NOT_INIT;
     if (ret != OB_SUCCESS) {
       if (ret != OB_ITER_END && ret != OB_NOT_INIT && REACH_TIME_INTERVAL(1000000)) {
