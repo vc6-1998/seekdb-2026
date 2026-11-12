@@ -1,0 +1,21 @@
+# CSV disabled by default
+default_enabled
+0
+# CSV values, duplicate header and multiline field
+id	name	score	active	day	created	note	id__2
+1	Alice	98.5	1	2026-08-01	2026-08-01 10:11:12	hello,<NL>world	101
+2	Bob	87	0	NULL	NULL	plain	102
+3	Chen	90.25	1	2026-08-03	2026-08-03 12:13:14	say "hi"	103
+# Named options and count without projected columns
+row_count	id_sum	score_avg	active_count
+3	6	91.92	2
+# Star expansion and reordered projection
+id	name	score	active	day	created	note	id__2
+2	Bob	87	0	NULL	NULL	plain	102
+id__2	name
+101	Alice
+102	Bob
+103	Chen
+# Header false includes the first record as data
+row_count
+4

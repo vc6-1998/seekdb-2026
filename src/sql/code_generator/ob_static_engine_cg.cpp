@@ -103,6 +103,8 @@
 #include "sql/optimizer/ob_log_values_table_access.h"
 #include "sql/engine/basic/ob_values_table_access_op.h"
 
+#include "sql/engine/basic/ob_file_scan_utils.h"
+
 namespace oceanbase
 {
 using namespace common;
@@ -5510,6 +5512,11 @@ int ObStaticEngineCG::generate_spec(ObLogFunctionTable &op, ObFunctionTableSpec 
   } else if (OB_FAIL(generate_rt_expr(*value_raw_expr, value_expr))) {
   } else {
     spec.has_correlated_expr_ = value_raw_expr->has_flag(CNT_DYNAMIC_PARAM);
+    spec.is_file_table_ = value_raw_expr->get_expr_class() == ObRawExpr::EXPR_CONST
+        && value_raw_expr->get_result_type().is_string_type()
+        && FileScanReader::is_encoded(static_cast<ObConstRawExpr *>(value_raw_expr)->get_value().get_string());
+    if (spec.is_file_table_ && OB_FAIL(spec.file_column_indices_.init(op.get_stmt()->get_column_size()))) {
+    }
     spec.value_expr_ = value_expr;
     for (int64_t i = 0; OB_SUCC(ret) && i < op.get_output_exprs().count(); ++i) {
       if (OB_FAIL(mark_expr_self_produced(op.get_output_exprs().at(i)))) {
@@ -5526,6 +5533,9 @@ int ObStaticEngineCG::generate_spec(ObLogFunctionTable &op, ObFunctionTableSpec 
         OZ (mark_expr_self_produced(col_item->expr_));
         OZ (generate_rt_expr(*col_item->expr_, rt_expr));
         OZ (spec.column_exprs_.push_back(rt_expr));
+        if (spec.is_file_table_) {
+          OZ (spec.file_column_indices_.push_back(col_item->column_id_ - OB_APP_MIN_COLUMN_ID));
+        }
       }
     }
   }

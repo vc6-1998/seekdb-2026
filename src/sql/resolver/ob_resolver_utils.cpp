@@ -42,6 +42,8 @@
 #include "sql/pl/ob_pl_dependency_util.h"
 #include "data_plane/transaction/ob_xa_id.h"
 
+#include "sql/engine/basic/ob_file_scan_utils.h"
+
 namespace oceanbase
 {
 using namespace common;
@@ -121,6 +123,23 @@ int ObResolverUtils::get_all_function_table_column_names(const TableItem &table_
                                                          ObIArray<ObString> &column_names)
 {
   int ret = OB_SUCCESS;
+  const ObRawExpr *file_expr = table_item.function_table_expr_;
+  if (file_expr != nullptr && file_expr->get_expr_class() == ObRawExpr::EXPR_CONST
+      && file_expr->get_result_type().is_string_type()) {
+    const ObString bytes = static_cast<const ObConstRawExpr *>(file_expr)->get_value().get_string();
+    if (FileScanReader::is_encoded(bytes)) {
+      FileScanOptions options;
+      if (OB_FAIL(FileScanReader::decode(bytes, options))) {
+      } else {
+        for (const auto &column : options.columns) {
+          ObString name;
+          if (OB_FAIL(ob_write_string(*params.allocator_, ObString(column.name.size(), column.name.data()), name))
+              || OB_FAIL(column_names.push_back(name))) { break; }
+        }
+      }
+      return ret;
+    }
+  }
   ObRawExpr *table_expr = NULL;
   ObPLPackageGuard *package_guard = nullptr;
   const ObUserDefinedType *user_type = NULL;

@@ -1,0 +1,437 @@
+/*
+ * Copyright (c) 2025 OceanBase.
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ * http://www.apache.org/licenses/LICENSE-2.0
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#define USING_LOG_PREFIX SQL_ENG
+#include "sql/engine/basic/ob_file_scan_utils.h"
+#include <algorithm>
+#include <cerrno>
+#include <climits>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
+#include <set>
+#include <unistd.h>
+#include "lib/string/ob_sql_string.h"
+#include "lib/worker.h"
+
+namespace oceanbase
+{
+namespace sql
+{
+using namespace common;
+namespace {
+constexpr size_t file_max_record = 16 * 1024 * 1024;
+constexpr size_t file_max_columns = 1024;
+constexpr size_t file_max_batch_bytes = 4 * 1024 * 1024;
+
+std::string file_lower(std::string text)
+{
+  for (char &c : text) { if (c >= 'A' && c <= 'Z') { c += 'a' - 'A'; } }
+  return text;
+}
+
+bool file_utf8(const std::string &text)
+{
+  for (size_t i = 0; i < text.size();) {
+    const unsigned char c = text[i++];
+    if (c < 0x80) { continue; }
+    int count = c >= 0xc2 && c <= 0xdf ? 1 : c >= 0xe0 && c <= 0xef ? 2
+        : c >= 0xf0 && c <= 0xf4 ? 3 : -1;
+    if (count < 0 || i + count > text.size()) { return false; }
+    const unsigned char first = text[i];
+    if ((c == 0xe0 && first < 0xa0) || (c == 0xed && first >= 0xa0)
+        || (c == 0xf0 && first < 0x90) || (c == 0xf4 && first >= 0x90)) { return false; }
+    while (count--) { if ((static_cast<unsigned char>(text[i++]) & 0xc0) != 0x80) { return false; } }
+  }
+  return true;
+}
+
+bool file_date(const std::string &text, bool datetime)
+{
+  if (text.size() != (datetime ? 19 : 10) || text[4] != '-' || text[7] != '-') { return false; }
+  for (size_t i = 0; i < text.size(); ++i) {
+    if (i == 4 || i == 7 || (datetime && (i == 10 || i == 13 || i == 16))) { continue; }
+    if (text[i] < '0' || text[i] > '9') { return false; }
+  }
+  const int year = std::atoi(text.substr(0, 4).c_str());
+  const int month = std::atoi(text.substr(5, 2).c_str());
+  const int day = std::atoi(text.substr(8, 2).c_str());
+  const int days[] = {0,31,28,31,30,31,30,31,31,30,31,30,31};
+  if (year < 1 || month < 1 || month > 12 || day < 1
+      || day > days[month] + (month == 2 && year % 4 == 0 && (year % 100 != 0 || year % 400 == 0))) { return false; }
+  return !datetime || ((text[10] == ' ' || text[10] == 'T') && text[13] == ':' && text[16] == ':'
+      && std::atoi(text.substr(11, 2).c_str()) < 24
+      && std::atoi(text.substr(14, 2).c_str()) < 60
+      && std::atoi(text.substr(17, 2).c_str()) < 60);
+}
+
+std::string file_unique_name(const std::string &name, const std::vector<FileColumn> &columns)
+{
+  const std::string base = name.empty() ? "column" + std::to_string(columns.size() + 1) : name;
+  std::string candidate = base;
+  for (size_t suffix = 2;; ++suffix) {
+    bool found = false;
+    for (const auto &column : columns) { found |= file_lower(column.name) == file_lower(candidate); }
+    if (!found) { return candidate; }
+    candidate = base + "__" + std::to_string(suffix);
+  }
+}
+
+void file_pack(std::string &out, const std::string &part)
+{
+  const uint32_t size = static_cast<uint32_t>(part.size());
+  for (int i = 0; i < 4; ++i) { out.push_back(static_cast<char>(size >> (8 * i))); }
+  out.append(part);
+}
+
+bool file_unpack(const ObString &in, size_t &pos, std::string &part)
+{
+  if (pos + 4 > static_cast<size_t>(in.length())) { return false; }
+  uint32_t size = 0;
+  for (int i = 0; i < 4; ++i) { size |= static_cast<uint32_t>(static_cast<unsigned char>(in.ptr()[pos++])) << (8 * i); }
+  if (size > file_max_record || size > static_cast<size_t>(in.length()) - pos) { return false; }
+  part.assign(in.ptr() + pos, size);
+  pos += size;
+  return true;
+}
+} // namespace
+
+FileScanReader::FileScanReader() : file_(nullptr), options_(), names_(), line_(1), rows_(0) {}
+FileScanReader::~FileScanReader() { close(); }
+
+const char *FileScanReader::type_name(FileColumnType type)
+{
+  static const char *names[] = {"NULL", "BIGINT", "DOUBLE", "BOOLEAN", "VARCHAR", "DATE", "DATETIME"};
+  return names[static_cast<int>(type)];
+}
+
+FileColumnType FileScanReader::classify(const std::string &text)
+{
+  if (text.empty()) { return FileColumnType::VARCHAR; }
+  const std::string lower = file_lower(text);
+  if (lower == "true" || lower == "false") { return FileColumnType::BOOLEAN; }
+  char *end = nullptr;
+  errno = 0;
+  std::strtoll(text.c_str(), &end, 10);
+  if (!errno && end == text.c_str() + text.size()) { return FileColumnType::BIGINT; }
+  // Integral overflow must not silently lose precision by becoming DOUBLE.
+  bool integral = true;
+  for (size_t i = (text[0] == '-' || text[0] == '+'); i < text.size(); ++i) {
+    integral &= text[i] >= '0' && text[i] <= '9';
+  }
+  if (!integral) {
+    errno = 0;
+    const double value = std::strtod(text.c_str(), &end);
+    if (!errno && std::isfinite(value) && end == text.c_str() + text.size()) { return FileColumnType::DOUBLE; }
+  }
+  if (file_date(text, false)) { return FileColumnType::DATE; }
+  if (file_date(text, true)) { return FileColumnType::DATETIME; }
+  return FileColumnType::VARCHAR;
+}
+
+FileColumnType FileScanReader::widen(FileColumnType left, FileColumnType right)
+{
+  if (left == FileColumnType::NULL_VALUE) { return right; }
+  if (right == FileColumnType::NULL_VALUE || left == right) { return left; }
+  if ((left == FileColumnType::DATE && right == FileColumnType::DATETIME)
+      || (right == FileColumnType::DATE && left == FileColumnType::DATETIME)) { return FileColumnType::DATETIME; }
+  const auto numeric = [](FileColumnType t) { return t == FileColumnType::BIGINT || t == FileColumnType::DOUBLE || t == FileColumnType::BOOLEAN; };
+  if (numeric(left) && numeric(right)) {
+    return left == FileColumnType::DOUBLE || right == FileColumnType::DOUBLE ? FileColumnType::DOUBLE : FileColumnType::BIGINT;
+  }
+  return FileColumnType::VARCHAR;
+}
+
+std::string FileScanReader::fingerprint(const struct stat &status)
+{
+  return std::to_string(status.st_dev) + ":" + std::to_string(status.st_ino) + ":"
+      + std::to_string(status.st_size) + ":" + std::to_string(status.st_mtim.tv_sec) + ":"
+      + std::to_string(status.st_mtim.tv_nsec) + ":" + std::to_string(status.st_ctim.tv_sec) + ":"
+      + std::to_string(status.st_ctim.tv_nsec);
+}
+
+int FileScanReader::fail(int code, const char *message)
+{
+  const int ret = code;
+  const std::string diagnostic = "file_sql: " + options_.path + ": line " + std::to_string(record_line_) + ": column " + std::to_string(column_) + ": " + message;
+  LOG_WARN("file scan failed", K(code), "diagnostic", diagnostic.c_str());
+  LOG_USER_ERROR(OB_INVALID_ARGUMENT, diagnostic.c_str());
+  return code;
+}
+
+int FileScanReader::validate_path(const ObString &root, const std::string &path,
+                                 std::string &canonical, bool pattern)
+{
+  if (root.empty() || root.case_compare("NULL") == 0 || path.empty()
+      || path.size() >= PATH_MAX || path.find('\0') != std::string::npos
+      || path.find("://") != std::string::npos) { return OB_ERR_NO_PRIV_DIRECT_PATH_ACCESS; }
+  char root_buffer[PATH_MAX];
+  const std::string root_text(root.ptr(), root.length());
+  if (::realpath(root_text.c_str(), root_buffer) == nullptr) { return OB_ERR_NO_PRIV_DIRECT_PATH_ACCESS; }
+  std::string checked = path;
+  std::string suffix;
+  if (pattern) {
+    const size_t slash = path.rfind('/');
+    checked = slash == std::string::npos ? "." : slash == 0 ? "/" : path.substr(0, slash);
+    suffix = slash == std::string::npos ? path : path.substr(slash + 1);
+    if (checked.find_first_of("*?[") != std::string::npos) { return OB_NOT_SUPPORTED; }
+  }
+  char path_buffer[PATH_MAX];
+  if (::realpath(checked.c_str(), path_buffer) == nullptr) { return OB_FILE_NOT_EXIST; }
+  const std::string allowed(root_buffer), actual(path_buffer);
+  if (allowed != "/" && actual != allowed
+      && (actual.size() <= allowed.size() || actual.compare(0, allowed.size(), allowed) != 0 || actual[allowed.size()] != '/')) {
+    return OB_ERR_NO_PRIV_DIRECT_PATH_ACCESS;
+  }
+  canonical = actual + (pattern ? (actual == "/" ? "" : "/") + suffix : "");
+  return OB_SUCCESS;
+}
+
+void FileScanReader::close()
+{
+  if (file_ != nullptr) { ::fclose(file_); file_ = nullptr; }
+  names_.clear();
+}
+
+int FileScanReader::check_unchanged()
+{
+  struct stat descriptor, pathname;
+  if (file_ == nullptr || ::fstat(::fileno(file_), &descriptor) != 0
+      || ::stat(options_.path.c_str(), &pathname) != 0
+      || fingerprint(descriptor) != options_.fingerprint || fingerprint(pathname) != options_.fingerprint) {
+    return fail(OB_INVALID_DATA, "file changed after schema inference");
+  }
+  return OB_SUCCESS;
+}
+
+int FileScanReader::open(const FileScanOptions &options)
+{
+  close();
+  options_ = options;
+  line_ = 1;
+  record_line_ = 1;
+  column_ = 1;
+  rows_ = 0;
+  if (options.format != "csv" || options.delimiter == '\0' || options.delimiter == '\r'
+      || options.delimiter == '\n' || options.quote == '\0' || options.quote == '\r'
+      || options.quote == '\n' || options.escape == '\0' || options.escape == '\r'
+      || options.escape == '\n' || options.delimiter == options.quote
+      || options.delimiter == options.escape) {
+    return fail(OB_INVALID_ARGUMENT, "invalid CSV delimiter, quote or escape");
+  }
+  const int fd = ::open(options.path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+  if (fd < 0) { return fail(OB_FILE_NOT_EXIST, "cannot open input file"); }
+  struct stat status;
+  if (::fstat(fd, &status) != 0 || !S_ISREG(status.st_mode)) { ::close(fd); return fail(OB_INVALID_ARGUMENT, "input is not a regular file"); }
+  file_ = ::fdopen(fd, "rb");
+  if (file_ == nullptr) { ::close(fd); return OB_IO_ERROR; }
+  if (options_.fingerprint.empty()) { options_.fingerprint = fingerprint(status); }
+  // Strip an optional UTF-8 BOM for both header modes.
+  unsigned char bom[3];
+  const size_t bom_size = ::fread(bom, 1, 3, file_);
+  if (bom_size != 3 || bom[0] != 0xef || bom[1] != 0xbb || bom[2] != 0xbf) { ::rewind(file_); }
+  int ret = check_unchanged();
+  if (OB_SUCC(ret) && options_.format == "csv" && options_.header) {
+    std::vector<FileCell> header;
+    if (OB_FAIL(read_csv(header))) {
+      if (ret == OB_ITER_END) { ret = fail(OB_INVALID_ARGUMENT, "CSV header is missing"); }
+    } else {
+      for (size_t i = 0; i < header.size(); ++i) {
+        std::string name = header[i].text;
+        if (i == 0 && name.compare(0, 3, "\xef\xbb\xbf") == 0) { name.erase(0, 3); }
+        if (name.find('\0') != std::string::npos) { return fail(OB_INVALID_ARGUMENT, "NUL in CSV header"); }
+        names_.push_back(name);
+      }
+    }
+  }
+  return ret;
+}
+
+int FileScanReader::rescan() { const FileScanOptions saved = options_; return open(saved); }
+
+int FileScanReader::read_csv(std::vector<FileCell> &cells)
+{
+  cells.clear();
+  record_line_ = line_;
+  column_ = 1;
+  FileCell cell;
+  bool in_quotes = false, quoted = false, after_quote = false, saw_record = false;
+  size_t bytes = 0;
+  for (;;) {
+    if ((bytes & 4095) == 0) {
+      const int status = THIS_WORKER.check_status();
+      if (status != OB_SUCCESS) { return status; }
+    }
+    column_ = cells.size() + 1;
+    const int c = ::fgetc(file_);
+    if (::ferror(file_)) { return OB_IO_ERROR; }
+    if (c == EOF && in_quotes) { return fail(OB_INVALID_ARGUMENT, "unterminated quoted CSV field"); }
+    if (c == EOF && !saw_record && cells.empty() && cell.text.empty()) { return OB_ITER_END; }
+    if (++bytes > file_max_record) { return fail(OB_SIZE_OVERFLOW, "CSV record exceeds 16 MiB"); }
+    if (c != EOF) { saw_record = true; }
+    if (in_quotes) {
+      if (c == options_.escape && options_.escape != options_.quote) {
+        const int next = ::fgetc(file_);
+        if (next == EOF) { return fail(OB_INVALID_ARGUMENT, "incomplete CSV escape"); }
+        if (++bytes > file_max_record) { return fail(OB_SIZE_OVERFLOW, "CSV record exceeds 16 MiB"); }
+        if (next == '\n') { ++line_; }
+        cell.text.push_back(static_cast<char>(next));
+      } else if (c == options_.quote) {
+        const int next = ::fgetc(file_);
+        if (next == options_.quote && options_.escape == options_.quote) {
+          if (++bytes > file_max_record) { return fail(OB_SIZE_OVERFLOW, "CSV record exceeds 16 MiB"); }
+          cell.text.push_back(options_.quote);
+        }
+        else { if (next != EOF) { ::ungetc(next, file_); } in_quotes = false; after_quote = true; }
+      } else {
+        cell.text.push_back(static_cast<char>(c));
+        if (c == '\n') { ++line_; }
+      }
+    } else if (c == EOF || c == options_.delimiter || c == '\n' || c == '\r') {
+      if (!file_utf8(cell.text)) { return fail(OB_INVALID_ARGUMENT, "invalid UTF-8"); }
+      cell.is_null = !quoted && (cell.text.empty() || cell.text == options_.null_string);
+      if (cells.size() >= file_max_columns) { return fail(OB_SIZE_OVERFLOW, "too many columns"); }
+      cells.push_back(cell);
+      cell = FileCell(); quoted = false; after_quote = false;
+      if (c != options_.delimiter) {
+        if (c == '\r') { const int next = ::fgetc(file_); if (next != '\n' && next != EOF) { ::ungetc(next, file_); } }
+        if (c != EOF) { ++line_; }
+        return OB_SUCCESS;
+      }
+    } else if (c == options_.quote && cell.text.empty() && !after_quote) {
+      quoted = true; in_quotes = true;
+    } else if (c == options_.quote) {
+      return fail(OB_INVALID_ARGUMENT, "quote inside unquoted CSV field");
+    } else if (after_quote) {
+      return fail(OB_INVALID_ARGUMENT, "unexpected characters after closing CSV quote");
+    } else {
+      cell.text.push_back(static_cast<char>(c));
+    }
+  }
+}
+
+int FileScanReader::next(std::vector<FileCell> &cells)
+{
+  int ret = check_unchanged();
+  if (OB_SUCC(ret)) {
+    if (options_.format == "csv") {
+      if (OB_FAIL(read_csv(cells))) {
+      } else if (cells.size() != options_.columns.size()) { ret = fail(OB_INVALID_ARGUMENT, "CSV field count does not match header/schema"); }
+    } else { ret = OB_NOT_SUPPORTED; }
+  }
+  if (ret == OB_ITER_END) { const int checked = check_unchanged(); if (checked != OB_SUCCESS) { ret = checked; } }
+  return ret;
+}
+
+int FileScanReader::infer(FileScanOptions &options)
+{
+  FileScanReader reader;
+  int ret = reader.open(options);
+  if (OB_FAIL(ret)) { return ret; }
+  options.columns.clear();
+  options.fingerprint = reader.options_.fingerprint;
+  std::vector<FileCell> cells;
+  if (options.format == "csv") {
+    for (const auto &name : reader.names_) { FileColumn col; col.name = file_unique_name(name, options.columns); options.columns.push_back(col); }
+    while (OB_SUCC(ret) && OB_SUCC(ret = reader.read_csv(cells))) {
+      if (options.columns.empty()) {
+        for (size_t i = 0; i < cells.size(); ++i) { FileColumn col; col.name = "column" + std::to_string(i + 1); options.columns.push_back(col); }
+      }
+      if (cells.size() != options.columns.size()) { ret = reader.fail(OB_INVALID_ARGUMENT, "CSV field count does not match header/schema"); }
+      else {
+        for (size_t i = 0; i < cells.size(); ++i) {
+          options.columns[i].nullable |= cells[i].is_null;
+          if (!cells[i].is_null) { options.columns[i].type = widen(options.columns[i].type, classify(cells[i].text)); }
+        }
+      }
+    }
+  } else { ret = OB_NOT_SUPPORTED; }
+  if (ret == OB_ITER_END) { ret = reader.check_unchanged(); }
+  if (OB_SUCC(ret) && options.columns.empty()) { ret = reader.fail(OB_INVALID_ARGUMENT, "no columns could be inferred"); }
+  return ret;
+}
+
+bool FileScanReader::is_encoded(const ObString &bytes)
+{
+  return bytes.length() >= 4 && std::memcmp(bytes.ptr(), "FSC1", 4) == 0;
+}
+
+int FileScanReader::next_batch(std::vector<std::vector<FileCell>> &rows, size_t max_rows)
+{
+  rows.clear();
+  if (max_rows == 0 || max_rows > 1024) { return OB_INVALID_ARGUMENT; }
+  int ret = OB_SUCCESS;
+  size_t bytes = 0;
+  while (rows.size() < max_rows && bytes < file_max_batch_bytes) {
+    std::vector<FileCell> row;
+    if (OB_FAIL(next(row))) { break; }
+    for (const auto &cell : row) { bytes += cell.text.size() + sizeof(FileCell); }
+    rows.push_back(std::move(row));
+  }
+  return ret == OB_ITER_END && !rows.empty() ? OB_SUCCESS : ret;
+}
+
+int FileScanReader::encode(const FileScanOptions &options, ObIAllocator &allocator, ObString &encoded)
+{
+  std::string bytes("FSC1");
+  file_pack(bytes, options.path); file_pack(bytes, options.format); file_pack(bytes, options.fingerprint);
+  file_pack(bytes, options.null_string);
+  bytes.push_back(options.header); bytes.push_back(options.delimiter); bytes.push_back(options.quote); bytes.push_back(options.escape);
+  file_pack(bytes, std::to_string(options.columns.size()));
+  for (const auto &column : options.columns) {
+    file_pack(bytes, column.name); bytes.push_back(static_cast<char>(column.type)); bytes.push_back(column.nullable);
+  }
+  if (bytes.size() > file_max_record) { return OB_SIZE_OVERFLOW; }
+  return ob_write_string(allocator, ObString(static_cast<int32_t>(bytes.size()), bytes.data()), encoded);
+}
+
+int FileScanReader::decode(const ObString &encoded, FileScanOptions &options)
+{
+  size_t pos = 4;
+  if (encoded.length() < 4 || std::memcmp(encoded.ptr(), "FSC1", 4) != 0
+      || !file_unpack(encoded, pos, options.path) || !file_unpack(encoded, pos, options.format)
+      || !file_unpack(encoded, pos, options.fingerprint) || !file_unpack(encoded, pos, options.null_string)
+      || pos + 4 > static_cast<size_t>(encoded.length())) { return OB_INVALID_DATA; }
+  const unsigned char header = encoded.ptr()[pos++];
+  if (header > 1) { return OB_INVALID_DATA; }
+  options.header = header != 0; options.delimiter = encoded.ptr()[pos++];
+  options.quote = encoded.ptr()[pos++]; options.escape = encoded.ptr()[pos++];
+  std::string count_text;
+  if (!file_unpack(encoded, pos, count_text)) { return OB_INVALID_DATA; }
+  char *end = nullptr;
+  const long count = std::strtol(count_text.c_str(), &end, 10);
+  if (end != count_text.c_str() + count_text.size() || count < 0 || count > static_cast<long>(file_max_columns)) { return OB_INVALID_DATA; }
+  if (options.format != "csv"
+      || options.path.empty() || options.fingerprint.empty()
+      || options.delimiter == '\0' || options.delimiter == '\n' || options.delimiter == '\r'
+      || options.quote == '\0' || options.quote == '\n' || options.quote == '\r'
+      || options.escape == '\0' || options.escape == '\n' || options.escape == '\r') { return OB_INVALID_DATA; }
+  options.columns.clear();
+  std::set<std::string> names;
+  for (long i = 0; i < count; ++i) {
+    FileColumn column;
+    if (!file_unpack(encoded, pos, column.name) || pos + 2 > static_cast<size_t>(encoded.length())) { return OB_INVALID_DATA; }
+    const unsigned char type = encoded.ptr()[pos++];
+    const unsigned char nullable = encoded.ptr()[pos++];
+    if (column.name.empty() || !file_utf8(column.name)
+        || type > static_cast<unsigned char>(FileColumnType::DATETIME) || nullable > 1
+        || !names.insert(file_lower(column.name)).second) { return OB_INVALID_DATA; }
+    column.type = static_cast<FileColumnType>(type); column.nullable = nullable != 0;
+    options.columns.push_back(column);
+  }
+  return pos == static_cast<size_t>(encoded.length()) ? OB_SUCCESS : OB_INVALID_DATA;
+}
+
+} // namespace sql
+} // namespace oceanbase

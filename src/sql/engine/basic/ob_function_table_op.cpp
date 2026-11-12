@@ -19,6 +19,13 @@
 #include "sql/engine/basic/ob_function_table_op.h"
 #include "sql/engine/ob_exec_context.h"
 #include "sql/engine/expr/ob_expr_lob_utils.h"
+#include "sql/session/ob_basic_session_info.h"
+#include "share/system_variable/ob_sys_var_class_type.h"
+#include "common/timezone/ob_time_convert.h"
+#include <cerrno>
+#include <cmath>
+#include <cstdlib>
+#include <strings.h>
 
 
 namespace oceanbase
@@ -27,7 +34,7 @@ using namespace common;
 namespace sql
 {
 
-OB_SERIALIZE_MEMBER((ObFunctionTableSpec, ObOpSpec), value_expr_, column_exprs_, has_correlated_expr_);
+OB_SERIALIZE_MEMBER((ObFunctionTableSpec, ObOpSpec), value_expr_, column_exprs_, has_correlated_expr_, is_file_table_, file_column_indices_);
 
 int ObFunctionTableOp::inner_open()
 {
@@ -36,6 +43,31 @@ int ObFunctionTableOp::inner_open()
   already_calc_ = false;
   if (OB_ISNULL(MY_SPEC.value_expr_)) {
     ret = OB_ERR_UNEXPECTED;
+  } else if (MY_SPEC.is_file_table_) {
+    next_row_func_ = &ObFunctionTableOp::inner_get_next_row_file;
+    ObSQLSessionInfo *session = ctx_.get_my_session();
+    bool enabled = false;
+    if (OB_ISNULL(session)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(session->get_sys_variable(share::SYS_VAR_ENABLE_FILE_SQL, enabled))) {
+    } else if (!enabled) {
+      ret = OB_NOT_SUPPORTED;
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "enable_file_sql is OFF");
+    } else {
+      ObDatum *value = nullptr;
+      ObString secure_root;
+      std::string canonical;
+      if (OB_FAIL(MY_SPEC.value_expr_->eval(eval_ctx_, value))) {
+      } else if (OB_ISNULL(value)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_FAIL(FileScanReader::decode(value->get_string(), file_options_))) {
+      } else if (OB_FAIL(session->get_secure_file_priv(secure_root))) {
+      } else if (OB_FAIL(FileScanReader::validate_path(secure_root, file_options_.path, canonical))) {
+      } else {
+        file_options_.path = canonical;
+        ret = file_reader_.open(file_options_);
+      }
+    }
   } else if (ObExtendType == MY_SPEC.value_expr_->datum_meta_.type_) {
     next_row_func_ = &ObFunctionTableOp::inner_get_next_row_udf;
   } else {
@@ -55,6 +87,11 @@ int ObFunctionTableOp::inner_rescan()
       col_count_ = 0;
       value_table_ = NULL;
       already_calc_ = false;
+    } else if (MY_SPEC.is_file_table_) {
+      file_rows_.clear();
+      file_row_idx_ = 0;
+      if (OB_FAIL(file_reader_.rescan())) {
+      }
     }
   }
   return ret;
@@ -67,11 +104,17 @@ int ObFunctionTableOp::inner_close()
   row_count_ = 0;
   col_count_ = 0;
   value_table_ = NULL;
+  file_reader_.close();
+  file_rows_.clear();
+  file_row_idx_ = 0;
   return ret;
 }
 
 void ObFunctionTableOp::destroy()
 {
+  file_reader_.~FileScanReader();
+  file_options_.~FileScanOptions();
+  file_rows_.~vector();
   ObOperator::destroy();
 }
 
@@ -102,6 +145,87 @@ int ObFunctionTableOp::get_current_result(ObObj &result)
 int ObFunctionTableOp::inner_get_next_row()
 {
   return (this->*next_row_func_)();
+}
+
+int ObFunctionTableOp::inner_get_next_row_file()
+{
+  int ret = OB_SUCCESS;
+  clear_evaluated_flag();
+  if (OB_FAIL(ctx_.check_status())) {
+  } else if (file_row_idx_ == file_rows_.size()) {
+    file_row_idx_ = 0;
+    ret = file_reader_.next_batch(file_rows_);
+  }
+  if (OB_SUCC(ret) && MY_SPEC.file_column_indices_.count() != MY_SPEC.column_exprs_.count()) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_SUCC(ret)) {
+    const auto &file_cells_ = file_rows_[file_row_idx_++];
+    for (int64_t i = 0; OB_SUCC(ret) && i < MY_SPEC.column_exprs_.count(); ++i) {
+      ObExpr *expr = MY_SPEC.column_exprs_.at(i);
+      ObDatum &datum = expr->locate_datum_for_write(eval_ctx_);
+      const int64_t column_idx = MY_SPEC.file_column_indices_.at(i);
+      const FileCell &cell = file_cells_[column_idx];
+      if (cell.is_null) {
+        datum.set_null();
+      } else {
+        const ObObjType type = expr->datum_meta_.type_;
+        if (FileColumnType::BOOLEAN == file_options_.columns[column_idx].type) {
+          if (0 == ::strcasecmp(cell.text.c_str(), "true")) {
+            datum.set_bool(true);
+          } else if (0 == ::strcasecmp(cell.text.c_str(), "false")) {
+            datum.set_bool(false);
+          } else {
+            ret = OB_INVALID_DATA;
+          }
+        } else if (ob_is_integer_type(type)) {
+          char *end = nullptr;
+          errno = 0;
+          const bool boolean_text = 0 == ::strcasecmp(cell.text.c_str(), "true") || 0 == ::strcasecmp(cell.text.c_str(), "false");
+          const int64_t value = boolean_text ? (0 == ::strcasecmp(cell.text.c_str(), "true"))
+              : std::strtoll(cell.text.c_str(), &end, 10);
+          if (boolean_text) { end = const_cast<char *>(cell.text.c_str() + cell.text.size()); }
+          if (errno != 0 || end != cell.text.c_str() + cell.text.size()) {
+            ret = OB_INVALID_DATA;
+          } else {
+            datum.set_int(value);
+          }
+        } else if (ObDoubleType == type || ObFloatType == type) {
+          char *end = nullptr;
+          errno = 0;
+          const bool boolean_text = 0 == ::strcasecmp(cell.text.c_str(), "true") || 0 == ::strcasecmp(cell.text.c_str(), "false");
+          const double value = boolean_text ? (0 == ::strcasecmp(cell.text.c_str(), "true"))
+              : std::strtod(cell.text.c_str(), &end);
+          if (boolean_text) { end = const_cast<char *>(cell.text.c_str() + cell.text.size()); }
+          if (errno != 0 || end != cell.text.c_str() + cell.text.size() || !std::isfinite(value)) {
+            ret = OB_INVALID_DATA;
+          } else {
+            datum.set_double(value);
+          }
+        } else if (ObDateType == type) {
+          int32_t value = 0;
+          if (OB_FAIL(ObTimeConverter::str_to_date(
+                  ObString(static_cast<int32_t>(cell.text.size()), cell.text.data()), value))) {
+          } else {
+            datum.set_date(value);
+          }
+        } else if (ObDateTimeType == type) {
+          int64_t value = 0;
+          ObTimeConvertCtx cvrt_ctx(nullptr, false);
+          if (OB_FAIL(ObTimeConverter::str_to_datetime(
+                  ObString(static_cast<int32_t>(cell.text.size()), cell.text.data()), cvrt_ctx, value))) {
+          } else {
+            datum.set_datetime(value);
+          }
+        } else {
+          datum.set_string(cell.text.data(), static_cast<uint32_t>(cell.text.size()));
+        }
+      }
+      if (OB_SUCC(ret)) {
+        expr->set_evaluated_projected(eval_ctx_);
+      }
+    }
+  }
+  return ret;
 }
 
 int ObFunctionTableOp::inner_get_next_row_udf()

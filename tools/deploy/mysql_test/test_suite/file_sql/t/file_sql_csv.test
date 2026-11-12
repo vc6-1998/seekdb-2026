@@ -1,0 +1,42 @@
+# owner: database-competition
+# owner group: SQL
+# description: CSV-only regression; does not require JSONL, Parquet, glob or COPY.
+# This regression uses the single-process local mysqltest runner.
+--disable_query_log
+let $CSV_REGRESSION_FILE = $OBSERVER_DIR/csv_reader_regression.csv;
+copy_file mysql_test/test_suite/file_sql/data/basic.csv $CSV_REGRESSION_FILE;
+--echo # CSV disabled by default
+select @@session.enable_file_sql AS default_enabled;
+--disable_result_log
+--error 1235
+eval select count(*) from read_csv('$CSV_REGRESSION_FILE');
+--enable_result_log
+set session enable_file_sql = ON;
+--echo # CSV values, duplicate header and multiline field
+eval select id, name, score, active, day, created,
+            replace(note, char(10), '<NL>') AS note, id__2
+       from read_csv('$CSV_REGRESSION_FILE') f order by id;
+--echo # Named options and count without projected columns
+eval select count(*) AS row_count, sum(id) AS id_sum,
+            round(avg(score), 2) AS score_avg, sum(active) AS active_count
+       from read_csv('$CSV_REGRESSION_FILE', header=true, sample_size=-1) AS f;
+--echo # Star expansion and reordered projection
+eval select f.* from read_csv('$CSV_REGRESSION_FILE') f where id=2;
+eval select id__2, name from read_csv('$CSV_REGRESSION_FILE') order by id;
+--echo # Header false includes the first record as data
+eval select count(*) AS row_count from read_csv('$CSV_REGRESSION_FILE', header=false);
+--disable_result_log
+--error 1064
+eval select * from read_csv('$CSV_REGRESSION_FILE', 'xml');
+--error 1235
+eval select * from read_csv('$CSV_REGRESSION_FILE', sample_size=10);
+--error 1054
+eval select missing_column from read_csv('$CSV_REGRESSION_FILE');
+--enable_result_log
+set session enable_file_sql = OFF;
+--disable_result_log
+--error 1235
+eval select count(*) from read_csv('$CSV_REGRESSION_FILE');
+--enable_result_log
+remove_file $CSV_REGRESSION_FILE;
+--enable_query_log

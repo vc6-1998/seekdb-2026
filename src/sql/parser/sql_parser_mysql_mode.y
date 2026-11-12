@@ -10835,6 +10835,81 @@ tbl_name
 {
   $$ = $1;
 }
+| function_name '(' complex_string_literal ',' expr_as_list ')'
+{
+  ParseNode *args = NULL;
+  ParseNode *params = NULL;
+  ParseNode *function = NULL;
+  malloc_non_terminal_node(args, result->malloc_pool_, T_LINK_NODE, 2, $3, $5);
+  params = args;
+  merge_nodes(params, result, T_EXPR_LIST, params);
+  malloc_non_terminal_node(function, result->malloc_pool_, T_FUN_SYS, 2, $1, params);
+  malloc_non_terminal_node($$, result->malloc_pool_, T_TABLE_COLLECTION_EXPRESSION, 2, function, NULL);
+  // File paths and options determine the schema, so preserve literal nodes.
+  $$->is_tree_not_param_ = 1;
+}
+| function_name '(' complex_string_literal ',' expr_as_list ')' relation_name
+{
+  ParseNode *args = NULL;
+  ParseNode *params = NULL;
+  ParseNode *function = NULL;
+  malloc_non_terminal_node(args, result->malloc_pool_, T_LINK_NODE, 2, $3, $5);
+  params = args;
+  merge_nodes(params, result, T_EXPR_LIST, params);
+  malloc_non_terminal_node(function, result->malloc_pool_, T_FUN_SYS, 2, $1, params);
+  malloc_non_terminal_node($$, result->malloc_pool_, T_TABLE_COLLECTION_EXPRESSION, 2, function, $7);
+  // File paths and options determine the schema, so preserve literal nodes.
+  $$->is_tree_not_param_ = 1;
+}
+| function_name '(' complex_string_literal ',' expr_as_list ')' AS relation_name
+{
+  ParseNode *args = NULL;
+  ParseNode *params = NULL;
+  ParseNode *function = NULL;
+  malloc_non_terminal_node(args, result->malloc_pool_, T_LINK_NODE, 2, $3, $5);
+  params = args;
+  merge_nodes(params, result, T_EXPR_LIST, params);
+  malloc_non_terminal_node(function, result->malloc_pool_, T_FUN_SYS, 2, $1, params);
+  malloc_non_terminal_node($$, result->malloc_pool_, T_TABLE_COLLECTION_EXPRESSION, 2, function, $8);
+  // File paths and options determine the schema, so preserve literal nodes.
+  $$->is_tree_not_param_ = 1;
+}
+| function_name '(' complex_string_literal ')'
+{
+  ParseNode *arg = NULL;
+  ParseNode *params = NULL;
+  ParseNode *function = NULL;
+  arg = $3;
+  malloc_list_node(params, result->malloc_pool_, T_EXPR_LIST, 1, 1, arg);
+  malloc_non_terminal_node(function, result->malloc_pool_, T_FUN_SYS, 2, $1, params);
+  malloc_non_terminal_node($$, result->malloc_pool_, T_TABLE_COLLECTION_EXPRESSION, 2, function, NULL);
+  // File paths and options determine the schema, so preserve literal nodes.
+  $$->is_tree_not_param_ = 1;
+}
+| function_name '(' complex_string_literal ')' relation_name
+{
+  ParseNode *arg = NULL;
+  ParseNode *params = NULL;
+  ParseNode *function = NULL;
+  arg = $3;
+  malloc_list_node(params, result->malloc_pool_, T_EXPR_LIST, 1, 1, arg);
+  malloc_non_terminal_node(function, result->malloc_pool_, T_FUN_SYS, 2, $1, params);
+  malloc_non_terminal_node($$, result->malloc_pool_, T_TABLE_COLLECTION_EXPRESSION, 2, function, $5);
+  // File paths and options determine the schema, so preserve literal nodes.
+  $$->is_tree_not_param_ = 1;
+}
+| function_name '(' complex_string_literal ')' AS relation_name
+{
+  ParseNode *arg = NULL;
+  ParseNode *params = NULL;
+  ParseNode *function = NULL;
+  arg = $3;
+  malloc_list_node(params, result->malloc_pool_, T_EXPR_LIST, 1, 1, arg);
+  malloc_non_terminal_node(function, result->malloc_pool_, T_FUN_SYS, 2, $1, params);
+  malloc_non_terminal_node($$, result->malloc_pool_, T_TABLE_COLLECTION_EXPRESSION, 2, function, $6);
+  // File paths and options determine the schema, so preserve literal nodes.
+  $$->is_tree_not_param_ = 1;
+}
 | '(' table_references ')'
 {
   $$ = $2;
