@@ -1,0 +1,48 @@
+# owner: database-competition
+# owner group: SQL
+# description: Local JSONL reader regression; independent of later file formats.
+--disable_query_log
+let $JSONL_FILE = $OBSERVER_DIR/jsonl_reader_regression.jsonl;
+copy_file mysql_test/test_suite/file_sql/data/basic.jsonl $JSONL_FILE;
+--disable_result_log
+--error 1235
+eval select count(*) from read_json('$JSONL_FILE');
+--enable_result_log
+set session enable_file_sql=ON;
+--echo # JSONL field union and missing values
+eval select id,name,score,active,day,note from read_json('$JSONL_FILE',format='newline_delimited',sample_size=-1) j order by id;
+--echo # Alias, first-seen columns and scalar aggregates
+eval select j.* from read_ndjson('$JSONL_FILE') as j where id=2;
+eval select count(*) as rows_read,count(score) as scores,sum(active) as active_count from read_json('$JSONL_FILE');
+remove_file $JSONL_FILE;
+write_file $JSONL_FILE;
+{}
+{"n":null,"text":"NULL","number":"00123","flag":"true"}
+EOF
+--echo # JSON strings retain their types and empty objects remain rows
+eval select count(*) as rows_read,count(n) as nonnull_n,count(number) as nonnull_number from read_json('$JSONL_FILE');
+eval select text,number,flag,text is null as text_is_null from read_ndjson('$JSONL_FILE') where number is not null;
+remove_file $JSONL_FILE;
+write_file $JSONL_FILE;
+{"value":1}
+{"value":"2"}
+EOF
+--echo # Conflicting scalar types widen to text
+eval select value,hex(value) as bytes from read_json('$JSONL_FILE');
+--disable_result_log
+--error 1235
+eval select * from read_json('$JSONL_FILE',header=true);
+--error 1235
+eval select * from read_json('$JSONL_FILE',sample_size=10);
+--enable_result_log
+remove_file $JSONL_FILE;
+write_file $JSONL_FILE;
+{"nested":[]}
+EOF
+--disable_result_log
+--error 1235
+eval select * from read_json('$JSONL_FILE');
+--enable_result_log
+remove_file $JSONL_FILE;
+set session enable_file_sql=OFF;
+--enable_query_log

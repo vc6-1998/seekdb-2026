@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <string>
 #include <vector>
+#include <unordered_map>
 #include <sys/stat.h>
 #include "lib/ob_errno.h"
 #include "lib/string/ob_string.h"
@@ -89,6 +90,8 @@ public:
 private:
   int check_unchanged();
   int read_csv(std::vector<FileCell> &cells);
+  int read_json(std::vector<FileCell> &cells, bool inference);
+  int read_json_record(std::string &record);
   int fail(int code, const char *message);
   FILE *file_;
   FileScanOptions options_;
@@ -97,6 +100,8 @@ private:
   int64_t record_line_ = 1;
   size_t column_ = 1;
   int64_t rows_;
+  size_t schema_bytes_ = 0;
+  std::unordered_map<std::string, size_t> json_column_indices_;
   FileScanReader(const FileScanReader &) = delete;
   FileScanReader &operator=(const FileScanReader &) = delete;
 };

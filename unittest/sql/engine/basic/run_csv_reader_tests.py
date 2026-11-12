@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and run focused CSV Google Tests using an existing Linux Release build.
+"""Build and run focused CSV/JSONL Google Tests using an existing Linux Release build.
 
 The competition snapshot has no unittest/CMakeLists.txt. Reuse the production
 compile/link settings without changing the build system or retaining a large
@@ -34,16 +34,23 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix='seekdb-csv-unit-') as temporary:
         work = Path(temporary)
-        compile_args = shlex.split(unit['command'])
-        compile_args[compile_args.index('-o') + 1] = str(work / 'csv_unit.o')
-        compile_args[-1] = str(Path(__file__).with_name('test_csv_reader.cpp'))
-        run(compile_args, unit['directory'], 'unit-compile.log')
+        objects = []
+        for source in ['test_csv_reader.cpp', 'test_jsonl_reader.cpp']:
+            source_path = Path(__file__).with_name(source)
+            if not source_path.exists():
+                continue
+            output = work / (source + '.o')
+            compile_args = shlex.split(unit['command'])
+            compile_args[compile_args.index('-o') + 1] = str(output)
+            compile_args[-1] = str(source_path)
+            run(compile_args, unit['directory'], source + '-compile.log')
+            objects.append(str(output))
         link = shlex.split((build / 'src/observer/CMakeFiles/seekdb.dir/link.txt').read_text())
         link = [a for a in link if not a.startswith('CMakeFiles/ob_main.dir/')]
         index = link.index('-o')
         link[index + 1] = str(work / 'csv_tests')
         libraries = root / 'deps/3rd/usr/local/oceanbase/deps/devel/lib'
-        link[index:index] = [str(work / 'csv_unit.o'), str(libraries / 'libgtest_main.a'), str(libraries / 'libgtest.a')]
+        link[index:index] = objects + [str(libraries / 'libgtest_main.a'), str(libraries / 'libgtest.a')]
         run(link, build / 'src/observer', 'unit-link.log')
         run([str(work / 'csv_tests'), '--gtest_output=xml:' + str(reports / 'unit-tests.xml')], work, 'unit-tests.log')
     print((reports / 'unit-tests.log').read_text())

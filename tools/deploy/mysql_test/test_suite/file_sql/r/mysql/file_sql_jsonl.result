@@ -1,0 +1,19 @@
+# JSONL field union and missing values
+id	name	score	active	day	note
+1	Alice	98.5	1	NULL	NULL
+2	Bob	NULL	0	2026-08-02	NULL
+3	Chen	90	1	NULL	ok
+# Alias, first-seen columns and scalar aggregates
+id	name	score	active	day	note
+2	Bob	NULL	0	2026-08-02	NULL
+rows_read	scores	active_count
+3	2	2
+# JSON strings retain their types and empty objects remain rows
+rows_read	nonnull_n	nonnull_number
+2	0	1
+text	number	flag	text_is_null
+NULL	00123	true	0
+# Conflicting scalar types widen to text
+value	bytes
+1	31
+2	32

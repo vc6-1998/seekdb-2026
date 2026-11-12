@@ -23,6 +23,11 @@
 #include <cstring>
 #include <fcntl.h>
 #include <set>
+#include <unordered_set>
+#include <rapidjson/reader.h>
+#include <rapidjson/memorystream.h>
+#include <rapidjson/error/en.h>
+#include "lib/charset/ob_charset.h"
 #include <unistd.h>
 #include "lib/string/ob_sql_string.h"
 #include "lib/worker.h"
@@ -103,6 +108,145 @@ bool file_date(const std::string &text, bool datetime)
       || day > days[month] + (month == 2 && year % 4 == 0 && (year % 100 != 0 || year % 400 == 0))) { return false; }
   return !datetime || (pair(11) < 24 && pair(14) < 60 && pair(17) < 60);
 }
+
+// Flat JSON needs no recursive DOM. Use the same RapidJSON dependency as the
+// native JSON implementation to decode strings, but retain numeric lexemes so
+// integers outside int64 and large exponents never pass through a double first.
+struct JsonFileField {
+  std::string name;
+  FileCell cell;
+  FileColumnType type = FileColumnType::NULL_VALUE;
+};
+
+class JsonStringHandler : public rapidjson::BaseReaderHandler<rapidjson::UTF8<>, JsonStringHandler> {
+public:
+  explicit JsonStringHandler(std::string &value) : value_(value) {}
+  bool String(const char *text, rapidjson::SizeType length, bool) {
+    value_.assign(text, length);
+    return true;
+  }
+private:
+  std::string &value_;
+};
+
+class FlatJsonFileParser {
+public:
+  explicit FlatJsonFileParser(const std::string &text) : text_(text) {}
+  size_t column() const { return pos_ + 1; }
+  const char *error() const { return error_; }
+  int parse(std::vector<JsonFileField> &fields) {
+    fields.clear(); skip_space();
+    if (!take('{')) { return reject("JSONL record must be a flat object"); }
+    skip_space();
+    if (take('}')) { return finish(); }
+    std::unordered_set<std::string> keys;
+    for (;;) {
+      if (fields.size() >= file_max_columns) { return reject("too many JSONL fields", OB_SIZE_OVERFLOW); }
+      JsonFileField field;
+      if (!string(field.name)) { return OB_INVALID_ARGUMENT; }
+      if (field.name.empty() || field.name.find('\0') != std::string::npos) {
+        return reject("JSONL field name must be nonempty and contain no NUL");
+      }
+      if (!keys.insert(field.name).second) { return reject("duplicate JSONL field name"); }
+      skip_space();
+      if (!take(':')) { return reject("expected colon after JSONL field name"); }
+      skip_space();
+      if (pos_ == text_.size()) { return reject("JSONL field value is missing"); }
+      if (text_[pos_] == '{' || text_[pos_] == '[') {
+        return reject("nested JSONL objects and arrays are not supported", OB_NOT_SUPPORTED);
+      }
+      if (text_[pos_] == '"') {
+        if (!string(field.cell.text)) { return OB_INVALID_ARGUMENT; }
+        field.cell.is_null = false;
+        field.type = FileScanReader::classify(field.cell.text);
+        if (field.type != FileColumnType::DATE && field.type != FileColumnType::DATETIME) {
+          field.type = FileColumnType::VARCHAR;
+        }
+      } else {
+        const size_t start = pos_;
+        while (pos_ < text_.size() && text_[pos_] != ',' && text_[pos_] != '}'
+               && text_[pos_] != ' ' && text_[pos_] != '\t' && text_[pos_] != '\r') { ++pos_; }
+        const std::string token(text_.data() + start, pos_ - start);
+        if (token == "null") {
+          field.cell.is_null = true;
+        } else if (token == "true" || token == "false") {
+          field.cell.is_null = false; field.cell.text = token; field.type = FileColumnType::BOOLEAN;
+        } else {
+          if (!number(token)) { return reject("invalid JSONL scalar value"); }
+          field.cell.is_null = false; field.cell.text = token;
+          field.type = FileScanReader::classify(token);
+        }
+      }
+      fields.push_back(std::move(field));
+      skip_space();
+      if (take('}')) { return finish(); }
+      if (!take(',')) { return reject("expected comma or closing brace in JSONL object"); }
+      skip_space();
+    }
+  }
+private:
+  bool take(char value) {
+    if (pos_ < text_.size() && text_[pos_] == value) { ++pos_; return true; }
+    return false;
+  }
+  void skip_space() {
+    while (pos_ < text_.size() && (text_[pos_] == ' ' || text_[pos_] == '\t' || text_[pos_] == '\r')) { ++pos_; }
+  }
+  int reject(const char *message, int code = OB_INVALID_ARGUMENT) { error_ = message; return code; }
+  int finish() {
+    skip_space();
+    return pos_ == text_.size() ? OB_SUCCESS : reject("trailing content after JSONL object");
+  }
+  bool string(std::string &value) {
+    if (pos_ == text_.size() || text_[pos_] != '"') { reject("expected JSONL string"); return false; }
+    const size_t start = pos_++;
+    bool escaped = false;
+    while (pos_ < text_.size()) {
+      const char c = text_[pos_++];
+      if (!escaped && c == '"') {
+        rapidjson::MemoryStream input(text_.data() + start, pos_ - start);
+        JsonStringHandler handler(value);
+        if (!reader_.Parse<rapidjson::kParseValidateEncodingFlag>(input, handler)) {
+          pos_ = start + reader_.GetErrorOffset();
+          reject("invalid JSONL string or escape"); return false;
+        }
+        if (!file_utf8(value)) { reject("invalid Unicode escape in JSONL string"); return false; }
+        return true;
+      }
+      if (!escaped && c == '\\') { escaped = true; }
+      else { escaped = false; }
+    }
+    reject("unterminated JSONL string"); return false;
+  }
+  static bool number(const std::string &text) {
+    // JSON is stricter than CSV: no leading plus, leading zeros, '.5' or '1.'.
+    size_t i = 0;
+    if (i < text.size() && text[i] == '-') { ++i; }
+    if (i == text.size()) { return false; }
+    if (text[i] == '0') { ++i; }
+    else {
+      if (text[i] < '1' || text[i] > '9') { return false; }
+      while (i < text.size() && text[i] >= '0' && text[i] <= '9') { ++i; }
+    }
+    if (i < text.size() && text[i] == '.') {
+      const size_t start = ++i;
+      while (i < text.size() && text[i] >= '0' && text[i] <= '9') { ++i; }
+      if (i == start) { return false; }
+    }
+    if (i < text.size() && (text[i] == 'e' || text[i] == 'E')) {
+      ++i;
+      if (i < text.size() && (text[i] == '+' || text[i] == '-')) { ++i; }
+      const size_t start = i;
+      while (i < text.size() && text[i] >= '0' && text[i] <= '9') { ++i; }
+      if (i == start) { return false; }
+    }
+    return i == text.size();
+  }
+  const std::string &text_;
+  size_t pos_ = 0;
+  const char *error_ = "invalid JSONL object";
+  rapidjson::Reader reader_;
+};
 
 std::string file_unique_name(const std::string &name, const std::vector<FileColumn> &columns)
 {
@@ -221,7 +365,9 @@ int FileScanReader::fail(int code, const char *message)
   const int ret = code;
   const std::string diagnostic = "file_sql: " + options_.path + ": line " + std::to_string(record_line_) + ": column " + std::to_string(column_) + ": " + message;
   LOG_WARN("file scan failed", K(code), "diagnostic", diagnostic.c_str());
-  LOG_USER_ERROR(OB_INVALID_ARGUMENT, diagnostic.c_str());
+  // Preserve the original error code (including overflow/file-change errors)
+  // while attaching file-local diagnostics rather than a generic errno message.
+  OB_LOGGER.log_user_message(ObLogger::USER_ERROR, code, "%s", diagnostic.c_str());
   return code;
 }
 
@@ -257,6 +403,8 @@ void FileScanReader::close()
 {
   if (file_ != nullptr) { ::fclose(file_); file_ = nullptr; }
   names_.clear();
+  json_column_indices_.clear();
+  schema_bytes_ = 0;
 }
 
 int FileScanReader::check_unchanged()
@@ -278,11 +426,12 @@ int FileScanReader::open(const FileScanOptions &options)
   record_line_ = 1;
   column_ = 1;
   rows_ = 0;
-  if (options.format != "csv" || options.delimiter == '\0' || options.delimiter == '\r'
+  if (options.format != "csv" && options.format != "json") { return fail(OB_NOT_SUPPORTED, "unsupported file format"); }
+  if (options.format == "csv" && (options.delimiter == '\0' || options.delimiter == '\r'
       || options.delimiter == '\n' || options.quote == '\0' || options.quote == '\r'
       || options.quote == '\n' || options.escape == '\0' || options.escape == '\r'
       || options.escape == '\n' || options.delimiter == options.quote
-      || options.delimiter == options.escape) {
+      || options.delimiter == options.escape)) {
     return fail(OB_INVALID_ARGUMENT, "invalid CSV delimiter, quote or escape");
   }
   const int fd = ::open(options.path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
@@ -297,6 +446,12 @@ int FileScanReader::open(const FileScanOptions &options)
   const size_t bom_size = ::fread(bom, 1, 3, file_);
   if (bom_size != 3 || bom[0] != 0xef || bom[1] != 0xbb || bom[2] != 0xbf) { ::rewind(file_); }
   int ret = check_unchanged();
+  if (OB_SUCC(ret) && options_.format == "json") {
+    for (size_t i = 0; i < options_.columns.size(); ++i) {
+      schema_bytes_ += options_.columns[i].name.size() + sizeof(FileColumn);
+      json_column_indices_.emplace(options_.columns[i].name, i);
+    }
+  }
   if (OB_SUCC(ret) && options_.format == "csv" && options_.header) {
     std::vector<FileCell> header;
     if (OB_FAIL(read_csv(header))) {
@@ -376,6 +531,84 @@ int FileScanReader::read_csv(std::vector<FileCell> &cells)
   }
 }
 
+int FileScanReader::read_json_record(std::string &record)
+{
+  for (;;) {
+    const int record_status = THIS_WORKER.check_status();
+    if (record_status != OB_SUCCESS) { return record_status; }
+    record.clear();
+    record_line_ = line_; column_ = 1;
+    int c = 0;
+    while ((c = ::fgetc(file_)) != EOF && c != '\n' && c != '\r') {
+      if ((record.size() & 4095) == 0) {
+        const int status = THIS_WORKER.check_status();
+        if (status != OB_SUCCESS) { return status; }
+      }
+      if (record.size() >= file_max_record) { return fail(OB_SIZE_OVERFLOW, "JSONL record exceeds 16 MiB"); }
+      record.push_back(static_cast<char>(c));
+    }
+    if (::ferror(file_)) { return OB_IO_ERROR; }
+    if (c == '\r') { const int next = ::fgetc(file_); if (next != '\n' && next != EOF) { ::ungetc(next, file_); } }
+    if (c != EOF) { ++line_; }
+    if (c == EOF && record.empty()) { return OB_ITER_END; }
+    if (record.find_first_not_of(" \t\r") == std::string::npos) { continue; }
+    const auto nul = record.find('\0');
+    if (nul != std::string::npos) { column_ = nul + 1; return fail(OB_INVALID_ARGUMENT, "unescaped NUL in JSONL record"); }
+    if (!file_utf8(record)) { return fail(OB_INVALID_ARGUMENT, "invalid UTF-8 in JSONL record"); }
+    return OB_SUCCESS;
+  }
+}
+
+int FileScanReader::read_json(std::vector<FileCell> &cells, bool inference)
+{
+  std::string record;
+  int ret = read_json_record(record);
+  if (OB_FAIL(ret)) { return ret; }
+  FlatJsonFileParser parser(record);
+  std::vector<JsonFileField> fields;
+  if (OB_FAIL(parser.parse(fields))) {
+    column_ = parser.column(); return fail(ret, parser.error());
+  }
+  // Discover schema before allocating the row, so fields first seen on this
+  // line also have slots. A late field is nullable because prior rows lack it.
+  for (const auto &field : fields) {
+    if (json_column_indices_.find(field.name) == json_column_indices_.end()) {
+      if (!inference) { return fail(OB_INVALID_DATA, "JSONL schema changed after inference"); }
+      if (options_.columns.size() >= file_max_columns || schema_bytes_ + field.name.size() + sizeof(FileColumn) > file_max_record) {
+        return fail(OB_SIZE_OVERFLOW, "JSONL schema exceeds field count or byte limit");
+      }
+      for (const auto &existing : options_.columns) {
+        if (ObCharset::case_insensitive_equal(ObString(existing.name.size(), existing.name.data()),
+                                              ObString(field.name.size(), field.name.data()))) {
+          return fail(OB_INVALID_ARGUMENT, "JSONL field names collide under SQL identifier collation");
+        }
+      }
+      FileColumn column; column.name = field.name; column.nullable = rows_ > 0;
+      schema_bytes_ += field.name.size() + sizeof(FileColumn);
+      json_column_indices_.emplace(field.name, options_.columns.size());
+      options_.columns.push_back(std::move(column));
+    }
+  }
+  cells.assign(options_.columns.size(), FileCell());
+  for (auto &field : fields) {
+    const size_t index = json_column_indices_.find(field.name)->second;
+    if (inference && !field.cell.is_null) {
+      auto &column = options_.columns[index];
+      column.type = widen(column.type, field.type);
+      column.max_length = std::max(column.max_length, static_cast<int32_t>(field.cell.text.size()));
+      if (field.type == FileColumnType::DATETIME && field.cell.text.size() > 19) {
+        column.fractional_scale = std::max<uint8_t>(column.fractional_scale, field.cell.text.size() - 20);
+      }
+    }
+    cells[index] = std::move(field.cell);
+  }
+  if (inference) {
+    for (size_t i = 0; i < cells.size(); ++i) { options_.columns[i].nullable |= cells[i].is_null; }
+  }
+  ++rows_;
+  return OB_SUCCESS;
+}
+
 int FileScanReader::next(std::vector<FileCell> &cells)
 {
   int ret = check_unchanged();
@@ -383,7 +616,8 @@ int FileScanReader::next(std::vector<FileCell> &cells)
     if (options_.format == "csv") {
       if (OB_FAIL(read_csv(cells))) {
       } else if (cells.size() != options_.columns.size()) { ret = fail(OB_INVALID_ARGUMENT, "CSV field count does not match header/schema"); }
-    } else { ret = OB_NOT_SUPPORTED; }
+    } else if (options_.format == "json") { ret = read_json(cells, false); }
+    else { ret = OB_NOT_SUPPORTED; }
   }
   if (ret == OB_ITER_END) { const int checked = check_unchanged(); if (checked != OB_SUCCESS) { ret = checked; } }
   return ret;
@@ -422,9 +656,12 @@ int FileScanReader::infer(FileScanOptions &options)
         }
       }
     }
+  } else if (options.format == "json") {
+    while (OB_SUCC(ret) && OB_SUCC(ret = reader.read_json(cells, true))) {}
+    options.columns = reader.options_.columns;
   } else { ret = OB_NOT_SUPPORTED; }
   if (ret == OB_ITER_END) { ret = reader.check_unchanged(); }
-  if (OB_SUCC(ret) && options.columns.empty()) { ret = reader.fail(OB_INVALID_ARGUMENT, "no columns could be inferred"); }
+  if (OB_SUCC(ret) && options.columns.empty() && (options.format != "json" || reader.rows_ == 0)) { ret = reader.fail(OB_INVALID_ARGUMENT, "no columns could be inferred"); }
   if (OB_SUCC(ret)) {
     for (auto &column : options.columns) {
       if (column.type == FileColumnType::NULL_VALUE) { column.nullable = true; }
@@ -485,7 +722,7 @@ int FileScanReader::decode(const ObString &encoded, FileScanOptions &options)
   char *end = nullptr;
   const long count = std::strtol(count_text.c_str(), &end, 10);
   if (end != count_text.c_str() + count_text.size() || count < 0 || count > static_cast<long>(file_max_columns)) { return OB_INVALID_DATA; }
-  if (options.format != "csv"
+  if ((options.format != "csv" && options.format != "json")
       || options.path.empty() || options.fingerprint.empty()
       || options.delimiter == '\0' || options.delimiter == '\n' || options.delimiter == '\r'
       || options.quote == '\0' || options.quote == '\n' || options.quote == '\r'
