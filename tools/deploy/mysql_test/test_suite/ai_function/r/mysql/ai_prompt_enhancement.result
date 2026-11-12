@@ -1,0 +1,66 @@
+select json_type(json_extract(ai_prompt('{0}/{0}/{1}', json_array(1,true), json_object('k',2)), '$.args[0]')) as array_preserved,
+json_type(json_extract(ai_prompt('{0}', json_object('k',2)), '$.args[0]')) as object_preserved;
+array_preserved	object_preserved
+ARRAY	OBJECT
+select json_extract(ai_prompt('outer {0}', ai_prompt('inner {0}', '世界')), '$.args[0].template') as nested_template;
+nested_template
+"inner {0}"
+drop table if exists ai_prompt_lob_regression;
+create table ai_prompt_lob_regression(id int primary key, t longtext, a longtext);
+insert into ai_prompt_lob_regression values(1, '{0}/{0}/{0}', repeat('x', 70000));
+insert into ai_prompt_lob_regression values(2, concat(repeat('t', 70000), '{0}'), '世界');
+select id, char_length(json_unquote(json_extract(ai_prompt(t,a), '$.template'))) as template_length,
+char_length(json_unquote(json_extract(ai_prompt(t,a), '$.args[0]'))) as argument_length
+from ai_prompt_lob_regression order by id;
+id	template_length	argument_length
+1	11	70000
+2	70003	2
+call DBMS_AI_SERVICE.DROP_AI_MODEL_ENDPOINT('prompt_regression_ep');
+call DBMS_AI_SERVICE.DROP_AI_MODEL('prompt_regression');
+call DBMS_AI_SERVICE.CREATE_AI_MODEL('prompt_regression', '{"type":"completion","model_name":"mock-complete"}');
+call DBMS_AI_SERVICE.CREATE_AI_MODEL_ENDPOINT('prompt_regression_ep',
+'{"ai_model_name":"prompt_regression","url":"http://127.0.0.1:19130/v1/chat/completions","access_key":"mock-key","provider":"openai"}');
+select char_length(json_unquote(ai_complete('prompt_regression', ai_prompt(t,a)))) as rendered_length
+from ai_prompt_lob_regression where id=1;
+rendered_length
+210007
+select char_length(json_unquote(ai_complete('prompt_regression', ai_prompt(t,a)))) as rendered_length
+from ai_prompt_lob_regression where id=2;
+rendered_length
+70007
+select json_unquote(ai_complete('prompt_regression', ai_prompt('{0}/{0}/{1}', '世界', '和平'))) as repeated_unicode;
+repeated_unicode
+mock:世界/世界/和平
+select json_unquote(ai_complete('prompt_regression', ai_prompt('outer {0}', ai_prompt('inner {0}', '世界')))) as nested_rendered;
+nested_rendered
+mock:outer inner 世界
+select json_unquote(ai_complete('prompt_regression', ai_prompt('{0}', json_array(1,true)))) as json_rendered;
+json_rendered
+mock:[1, true]
+select json_unquote(ai_complete('prompt_regression', ai_prompt('{0}', json_object('k',2)))) as object_rendered;
+object_rendered
+mock:{"k": 2}
+select json_unquote(ai_complete('prompt_regression', ai_prompt('{0}-{0}', ''))) as empty_argument;
+empty_argument
+mock:-
+select json_unquote(ai_complete('prompt_regression', ai_prompt('literal {name} {} {-1}', 'unused'))) as literal_braces;
+literal_braces
+mock:literal {name} {} {-1}
+select hex(json_unquote(ai_complete('prompt_regression', ai_prompt('{0}', concat('a',char(0),'b'))))) as embedded_nul;
+embedded_nul
+6D6F636B3A610062
+select hex(json_unquote(ai_complete('prompt_regression', ai_prompt('{0}', concat(char(34),char(92),char(10)))))) as escaped_characters;
+escaped_characters
+6D6F636B3A225C0A
+select ai_complete('prompt_regression', ai_prompt('{1}', 'only-one'));
+ERROR HY000: Incorrect arguments to ai_prompt: invalid placeholder index
+select ai_complete('prompt_regression', ai_prompt('{184467440737095516160}', 'x'));
+ERROR HY000: Incorrect arguments to ai_prompt: invalid placeholder index
+insert into ai_prompt_lob_regression values(3, null, 'x'), (4, '{0}', null);
+select ai_prompt(t,a) from ai_prompt_lob_regression where id=3;
+ERROR 22000: Invalid data type for the operation
+select ai_prompt(t,a) from ai_prompt_lob_regression where id=4;
+ERROR 22000: Invalid data type for the operation
+call DBMS_AI_SERVICE.DROP_AI_MODEL_ENDPOINT('prompt_regression_ep');
+call DBMS_AI_SERVICE.DROP_AI_MODEL('prompt_regression');
+drop table ai_prompt_lob_regression;
