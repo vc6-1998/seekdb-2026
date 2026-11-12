@@ -1,0 +1,18 @@
+# Multiple row groups, nullable primitive columns and dictionary/Snappy
+rows_read	sum_id	large_count	flag_count	score_count	text_count
+17	136	11	13	12	14
+# Projection order, aliases and options
+text	id	large	flag	score
+中文	1	-10000000000	0	1.25
+	2	-20000000000	1	2.25
+hello	3	NULL	0	3.25
+# Filter, expression and ordering across row groups
+doubled	id
+32	16
+30	15
+28	14
+# Count-only scan and null-aware aggregation
+rows_read
+17
+rows_with_null
+3

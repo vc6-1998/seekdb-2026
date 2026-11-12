@@ -5518,6 +5518,11 @@ int ObStaticEngineCG::generate_spec(ObLogFunctionTable &op, ObFunctionTableSpec 
     if (spec.is_file_table_ && OB_FAIL(spec.file_column_indices_.init(op.get_stmt()->get_column_size()))) {
     }
     spec.value_expr_ = value_expr;
+    ObSEArray<ObRawExpr *, 16> file_references;
+    if (spec.is_file_table_) {
+      OZ (ObRawExprUtils::extract_column_exprs(op.get_output_exprs(), file_references));
+      OZ (ObRawExprUtils::extract_column_exprs(op.get_filter_exprs(), file_references));
+    }
     for (int64_t i = 0; OB_SUCC(ret) && i < op.get_output_exprs().count(); ++i) {
       if (OB_FAIL(mark_expr_self_produced(op.get_output_exprs().at(i)))) {
       }
@@ -5529,7 +5534,9 @@ int ObStaticEngineCG::generate_spec(ObLogFunctionTable &op, ObFunctionTableSpec 
       CK (OB_NOT_NULL(col_item->expr_));
       if (OB_SUCC(ret)
           && col_item->table_id_ == op.get_table_id()
-          && col_item->expr_->is_explicited_reference()) {
+          && col_item->expr_->is_explicited_reference()
+          && (!spec.is_file_table_ || ObOptimizerUtil::find_item(file_references,
+                                                               static_cast<ObRawExpr *>(col_item->expr_)))) {
         OZ (mark_expr_self_produced(col_item->expr_));
         OZ (generate_rt_expr(*col_item->expr_, rt_expr));
         OZ (spec.column_exprs_.push_back(rt_expr));

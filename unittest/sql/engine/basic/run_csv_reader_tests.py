@@ -7,6 +7,7 @@ standalone test executable. Run build.sh release --make -j6 seekdb first.
 """
 import argparse
 import json
+import os
 import shlex
 import subprocess
 import tempfile
@@ -27,7 +28,7 @@ def main():
 
     def run(command, cwd, log):
         with (reports / log).open('w') as output:
-            result = subprocess.run(command, cwd=cwd, stdout=output, stderr=subprocess.STDOUT)
+            result = subprocess.run(command, cwd=cwd, stdout=output, stderr=subprocess.STDOUT, env={**os.environ, "SEEKDB_TEST_SOURCE_ROOT":str(root)})
         if result.returncode:
             print((reports / log).read_text()[-8000:])
             raise SystemExit(result.returncode)
@@ -35,7 +36,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='seekdb-csv-unit-') as temporary:
         work = Path(temporary)
         objects = []
-        for source in ['test_csv_reader.cpp', 'test_jsonl_reader.cpp']:
+        for source in ['test_csv_reader.cpp', 'test_jsonl_reader.cpp', 'test_parquet_reader.cpp']:
             source_path = Path(__file__).with_name(source)
             if not source_path.exists():
                 continue

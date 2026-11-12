@@ -61,7 +61,11 @@ int ObFunctionTableOp::inner_open()
       } else if (OB_FAIL(FileScanReader::validate_path(secure_root, file_options_.path, canonical))) {
       } else {
         file_options_.path = canonical;
-        ret = file_reader_.open(file_options_);
+        std::vector<int64_t> projection;
+        for (int64_t i = 0; i < MY_SPEC.file_column_indices_.count(); ++i) {
+          projection.push_back(MY_SPEC.file_column_indices_.at(i));
+        }
+        ret = file_reader_.open(file_options_, &projection);
       }
     }
   } else if (ObExtendType == MY_SPEC.value_expr_->datum_meta_.type_) {

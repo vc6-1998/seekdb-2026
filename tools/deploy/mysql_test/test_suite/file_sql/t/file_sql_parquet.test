@@ -1,0 +1,31 @@
+# owner: database-competition
+# owner group: SQL
+# description: Native Parquet footer, row groups, nulls, dictionary/Snappy and projection.
+--disable_query_log
+let $PARQUET_FILE = $OBSERVER_DIR/parquet_reader_regression.parquet;
+copy_file mysql_test/test_suite/file_sql/data/reader_regression.parquet $PARQUET_FILE;
+--disable_result_log
+--error 1235
+eval select count(*) from read_parquet('$PARQUET_FILE');
+--enable_result_log
+set session enable_file_sql=ON;
+--echo # Multiple row groups, nullable primitive columns and dictionary/Snappy
+eval select count(*) as rows_read,sum(id) as sum_id,count(large) as large_count,count(flag) as flag_count,count(score) as score_count,count(text) as text_count from read_parquet('$PARQUET_FILE');
+--echo # Projection order, aliases and options
+eval select text,id,large,flag,score from read_parquet('$PARQUET_FILE',format='parquet',sample_size=-1) as p where id in (1,2,3) order by id;
+--echo # Filter, expression and ordering across row groups
+eval select id*2 as doubled,id from read_parquet('$PARQUET_FILE') p where id>13 order by id desc;
+--echo # Count-only scan and null-aware aggregation
+eval select count(*) as rows_read from read_parquet('$PARQUET_FILE');
+eval select count(*) as rows_with_null from read_parquet('$PARQUET_FILE') where text is null;
+--disable_result_log
+--error 1235
+eval select * from read_parquet('$PARQUET_FILE',header=true);
+--error 1235
+eval select * from read_parquet('$PARQUET_FILE',sample_size=10);
+--error 1054
+eval select missing from read_parquet('$PARQUET_FILE');
+--enable_result_log
+remove_file $PARQUET_FILE;
+set session enable_file_sql=OFF;
+--enable_query_log

@@ -3940,7 +3940,8 @@ int ObDMLResolver::resolve_file_table_item(const ParseNode &parse_tree,
   ObRawExpr *path_expr = nullptr;
   const bool is_json = 0 == function_name.case_compare("read_json")
       || 0 == function_name.case_compare("read_ndjson");
-  options.format = is_json ? "json" : "csv";
+  const bool is_parquet = 0 == function_name.case_compare("read_parquet");
+  options.format = is_parquet ? "parquet" : is_json ? "json" : "csv";
   options.header = true;
   options.null_string = "NULL";
 
@@ -3992,7 +3993,7 @@ int ObDMLResolver::resolve_file_table_item(const ParseNode &parse_tree,
       value_node = arg->children_[1];
     } else if (T_CHAR == arg->type_ || T_VARCHAR == arg->type_) {
       const std::string format(arg->str_value_, arg->str_len_);
-      if (format == (is_json ? "newline_delimited" : "csv")) {
+      if (format == (is_parquet ? "parquet" : is_json ? "newline_delimited" : "csv")) {
       } else {
         ret = OB_ERR_PARSE_SQL;
       }
@@ -4014,9 +4015,9 @@ int ObDMLResolver::resolve_file_table_item(const ParseNode &parse_tree,
         if (key == "delim") { key = "delimiter"; }
         if (!option_names.insert(key).second) {
           ret = OB_INVALID_ARGUMENT;
-        } else if (is_json && key != "format" && key != "sample_size") {
+        } else if ((is_json || is_parquet) && key != "format" && key != "sample_size") {
           ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "CSV-only options for JSONL");
+          LOG_USER_ERROR(OB_NOT_SUPPORTED, "CSV-only options for JSONL/Parquet");
         } else if (0 == option_name.case_compare("header")) {
           if (T_BOOL != value_node->type_) {
             ret = OB_ERR_PARSER_SYNTAX;
@@ -4028,7 +4029,7 @@ int ObDMLResolver::resolve_file_table_item(const ParseNode &parse_tree,
             ret = OB_ERR_PARSER_SYNTAX;
           } else {
             const std::string format(value_node->str_value_, value_node->str_len_);
-            if (format == (is_json ? "newline_delimited" : "csv")) {
+            if (format == (is_parquet ? "parquet" : is_json ? "newline_delimited" : "csv")) {
             } else {
               ret = OB_NOT_SUPPORTED;
               LOG_USER_ERROR(OB_NOT_SUPPORTED, "unsupported file format");
@@ -4169,7 +4170,8 @@ int ObDMLResolver::resolve_function_table_item(const ParseNode &parse_tree,
     const ObString function_name(static_cast<int32_t>(name_node->str_len_), name_node->str_value_);
     if (0 == function_name.case_compare("read_csv")
         || 0 == function_name.case_compare("read_json")
-        || 0 == function_name.case_compare("read_ndjson")) {
+        || 0 == function_name.case_compare("read_ndjson")
+        || 0 == function_name.case_compare("read_parquet")) {
       return resolve_file_table_item(parse_tree, tbl_item, function_name);
     }
   }

@@ -14,6 +14,7 @@
 #pragma once
 
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -26,6 +27,8 @@ namespace oceanbase
 {
 namespace sql
 {
+
+class ParquetReader;
 
 enum class FileColumnType : int32_t {
   NULL_VALUE, BIGINT, DOUBLE, BOOLEAN, VARCHAR, DATE, DATETIME
@@ -66,7 +69,7 @@ class FileScanReader {
 public:
   FileScanReader();
   ~FileScanReader();
-  int open(const FileScanOptions &options);
+  int open(const FileScanOptions &options, const std::vector<int64_t> *projection = nullptr);
   int next(std::vector<FileCell> &cells);
   int next_batch(std::vector<std::vector<FileCell>> &rows, size_t max_rows = 128);
   static bool is_encoded(const common::ObString &bytes);
@@ -93,6 +96,9 @@ private:
   int read_json(std::vector<FileCell> &cells, bool inference);
   int read_json_record(std::string &record);
   int fail(int code, const char *message);
+  std::unique_ptr<ParquetReader> parquet_;
+  std::vector<int64_t> projection_;
+  bool project_all_ = true;
   FILE *file_;
   FileScanOptions options_;
   std::vector<std::string> names_;

@@ -13,6 +13,7 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 #include "sql/engine/basic/ob_file_scan_utils.h"
+#include "sql/engine/basic/ob_parquet_reader.h"
 #include <algorithm>
 #include <cerrno>
 #include <charconv>
@@ -401,6 +402,7 @@ int FileScanReader::validate_path(const ObString &root, const std::string &path,
 
 void FileScanReader::close()
 {
+  parquet_.reset();
   if (file_ != nullptr) { ::fclose(file_); file_ = nullptr; }
   names_.clear();
   json_column_indices_.clear();
@@ -418,15 +420,17 @@ int FileScanReader::check_unchanged()
   return OB_SUCCESS;
 }
 
-int FileScanReader::open(const FileScanOptions &options)
+int FileScanReader::open(const FileScanOptions &options, const std::vector<int64_t> *projection)
 {
   close();
   options_ = options;
+  project_all_ = projection == nullptr;
+  projection_ = projection ? *projection : std::vector<int64_t>();
   line_ = 1;
   record_line_ = 1;
   column_ = 1;
   rows_ = 0;
-  if (options.format != "csv" && options.format != "json") { return fail(OB_NOT_SUPPORTED, "unsupported file format"); }
+  if (options.format != "csv" && options.format != "json" && options.format != "parquet") { return fail(OB_NOT_SUPPORTED, "unsupported file format"); }
   if (options.format == "csv" && (options.delimiter == '\0' || options.delimiter == '\r'
       || options.delimiter == '\n' || options.quote == '\0' || options.quote == '\r'
       || options.quote == '\n' || options.escape == '\0' || options.escape == '\r'
@@ -441,6 +445,19 @@ int FileScanReader::open(const FileScanOptions &options)
   file_ = ::fdopen(fd, "rb");
   if (file_ == nullptr) { ::close(fd); return OB_IO_ERROR; }
   if (options_.fingerprint.empty()) { options_.fingerprint = fingerprint(status); }
+  if (options_.format == "parquet") {
+    int ret = check_unchanged();
+    if (OB_SUCC(ret)) {
+      parquet_.reset(new ParquetReader);
+      ret = parquet_->open(file_, status.st_size, project_all_ ? nullptr : &projection_);
+      if (ret != OB_SUCCESS) { return fail(ret, parquet_->error().c_str()); }
+      if (!options_.columns.empty() && options_.columns.size() != parquet_->schema().size()) {
+        return fail(OB_INVALID_DATA, "Parquet schema changed");
+      }
+      options_.columns = parquet_->schema();
+    }
+    return ret;
+  }
   // Strip an optional UTF-8 BOM for both header modes.
   unsigned char bom[3];
   const size_t bom_size = ::fread(bom, 1, 3, file_);
@@ -468,7 +485,11 @@ int FileScanReader::open(const FileScanOptions &options)
   return ret;
 }
 
-int FileScanReader::rescan() { const FileScanOptions saved = options_; return open(saved); }
+int FileScanReader::rescan() {
+  const FileScanOptions saved = options_;
+  const auto projection = projection_;
+  return open(saved, project_all_ ? nullptr : &projection);
+}
 
 int FileScanReader::read_csv(std::vector<FileCell> &cells)
 {
@@ -617,7 +638,10 @@ int FileScanReader::next(std::vector<FileCell> &cells)
       if (OB_FAIL(read_csv(cells))) {
       } else if (cells.size() != options_.columns.size()) { ret = fail(OB_INVALID_ARGUMENT, "CSV field count does not match header/schema"); }
     } else if (options_.format == "json") { ret = read_json(cells, false); }
-    else { ret = OB_NOT_SUPPORTED; }
+    else if (options_.format == "parquet") {
+      ret = parquet_->next(cells);
+      if (ret != OB_SUCCESS && ret != OB_ITER_END) { ret = fail(ret, parquet_->error().c_str()); }
+    } else { ret = OB_NOT_SUPPORTED; }
   }
   if (ret == OB_ITER_END) { const int checked = check_unchanged(); if (checked != OB_SUCCESS) { ret = checked; } }
   return ret;
@@ -633,6 +657,10 @@ int FileScanReader::infer(FileScanOptions &options)
   if (OB_FAIL(ret)) { return ret; }
   options.fingerprint = reader.options_.fingerprint;
   std::vector<FileCell> cells;
+  if (options.format == "parquet") {
+    options.columns = reader.options_.columns;
+    return reader.check_unchanged();
+  }
   if (options.format == "csv") {
     for (const auto &name : reader.names_) { FileColumn col; col.name = file_unique_name(name, options.columns); options.columns.push_back(col); }
     while (OB_SUCC(ret) && OB_SUCC(ret = reader.read_csv(cells))) {
@@ -722,7 +750,7 @@ int FileScanReader::decode(const ObString &encoded, FileScanOptions &options)
   char *end = nullptr;
   const long count = std::strtol(count_text.c_str(), &end, 10);
   if (end != count_text.c_str() + count_text.size() || count < 0 || count > static_cast<long>(file_max_columns)) { return OB_INVALID_DATA; }
-  if ((options.format != "csv" && options.format != "json")
+  if ((options.format != "csv" && options.format != "json" && options.format != "parquet")
       || options.path.empty() || options.fingerprint.empty()
       || options.delimiter == '\0' || options.delimiter == '\n' || options.delimiter == '\r'
       || options.quote == '\0' || options.quote == '\n' || options.quote == '\r'
