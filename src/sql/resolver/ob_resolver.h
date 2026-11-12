@@ -48,6 +48,7 @@ private:
   template <typename SelectResolverType>
   int select_stmt_resolver_func(ObResolverParams &params, const ParseNode &parse_tree, ObStmt *&stmt);
 private:
+  int resolve_file_describe(const ParseNode &parse_tree, ObStmt *&stmt);
   // data members
   ObResolverParams params_;
 private:

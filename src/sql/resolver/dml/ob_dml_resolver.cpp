@@ -3941,7 +3941,8 @@ int ObDMLResolver::resolve_file_table_item(const ParseNode &parse_tree,
   const bool is_json = 0 == function_name.case_compare("read_json")
       || 0 == function_name.case_compare("read_ndjson");
   const bool is_parquet = 0 == function_name.case_compare("read_parquet");
-  options.format = is_parquet ? "parquet" : is_json ? "json" : "csv";
+  const bool is_glob = 0 == function_name.case_compare("glob");
+  options.format = is_glob ? "glob" : is_parquet ? "parquet" : is_json ? "json" : "csv";
   options.header = true;
   options.null_string = "NULL";
 
@@ -3960,6 +3961,7 @@ int ObDMLResolver::resolve_file_table_item(const ParseNode &parse_tree,
     LOG_USER_ERROR(OB_NOT_SUPPORTED, "file path must be a string literal");
   } else if (OB_FAIL(session_info_->get_secure_file_priv(secure_root))) {
   } else {
+    if (is_glob) { options.secure_root.assign(secure_root.ptr(), secure_root.length()); }
     const ParseNode *path_node = args->children_[0];
     ObString path_value;
     if (OB_NOT_NULL(path_node->str_value_) && path_node->str_len_ > 0) {
@@ -3973,11 +3975,15 @@ int ObDMLResolver::resolve_file_table_item(const ParseNode &parse_tree,
       LOG_USER_ERROR(OB_NOT_SUPPORTED, "file path must be a string literal");
     }
     if (OB_SUCC(ret) && OB_FAIL(FileScanReader::validate_path(
-            secure_root, std::string(path_value.ptr(), path_value.length()), options.path))) {
+            secure_root, std::string(path_value.ptr(), path_value.length()), options.path, is_glob))) {
       LOG_WARN("file path is outside secure_file_priv or does not exist", K(ret));
     }
   }
 
+  if (OB_SUCC(ret) && is_glob && args->num_child_ != 1) {
+    ret = OB_NOT_SUPPORTED;
+    LOG_USER_ERROR(OB_NOT_SUPPORTED, "glob accepts one literal pattern");
+  }
   std::set<std::string> option_names;
   for (int32_t i = 1; OB_SUCC(ret) && i < args->num_child_; ++i) {
     const ParseNode *arg = args->children_[i];
@@ -4171,7 +4177,8 @@ int ObDMLResolver::resolve_function_table_item(const ParseNode &parse_tree,
     if (0 == function_name.case_compare("read_csv")
         || 0 == function_name.case_compare("read_json")
         || 0 == function_name.case_compare("read_ndjson")
-        || 0 == function_name.case_compare("read_parquet")) {
+        || 0 == function_name.case_compare("read_parquet")
+        || 0 == function_name.case_compare("glob")) {
       return resolve_file_table_item(parse_tree, tbl_item, function_name);
     }
   }

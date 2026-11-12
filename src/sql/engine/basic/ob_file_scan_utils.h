@@ -53,6 +53,7 @@ struct FileScanOptions {
   FileScanOptions() : path(), format("csv"), header(true), delimiter(','), quote('"'),
                       escape('"'), null_string(), columns(), fingerprint() {}
   std::string path;
+  std::string secure_root;
   std::string format;
   bool header;
   char delimiter;
@@ -78,6 +79,8 @@ public:
   static int infer(FileScanOptions &options);
   static int validate_path(const common::ObString &root, const std::string &path,
                            std::string &canonical, bool pattern = false);
+  static int discover(const std::string &root, const std::string &pattern,
+                      std::vector<std::string> &files);
   static const char *type_name(FileColumnType type);
   // Strict ASCII tokens, independent of the process locale. NULL is supplied
   // by the format reader; empty quoted strings remain VARCHAR.

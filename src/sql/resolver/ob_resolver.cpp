@@ -16,6 +16,9 @@
 
 #define USING_LOG_PREFIX SQL_RESV
 #include "sql/resolver/ob_resolver.h"
+#include "sql/parser/ob_parser.h"
+#include "sql/privilege_check/ob_privilege_check.h"
+#include "sql/engine/basic/ob_file_scan_utils.h"
 #include "lib/utility/ob_smart_call.h"
 #include "lib/stat/ob_diagnostic_info_guard.h"
 #include "sql/resolver/cmd/ob_alter_system_resolver.h"
@@ -473,7 +476,23 @@ int ObResolver::resolve(IsPrepared if_prepared, const ParseNode &parse_tree, ObS
         break;
       }
       case T_EXPLAIN: {
-        REGISTER_STMT_RESOLVER(Explain);
+        const bool describe = real_parse_tree->num_child_ == 5
+            && real_parse_tree->children_[0] != nullptr
+            && real_parse_tree->children_[0]->type_ == T_SHOW_COLUMNS;
+        bool enabled = false;
+        if (describe && OB_FAIL(params_.session_info_->get_sys_variable(share::SYS_VAR_ENABLE_FILE_SQL, enabled))) {
+        } else if (describe && enabled) {
+          ret = resolve_file_describe(*real_parse_tree, stmt);
+        } else if (describe) {
+          // With file SQL disabled, retain the existing MySQL DESC/EXPLAIN behavior.
+          ParseNode legacy = *real_parse_tree;
+          ParseNode *children[5] = {nullptr, real_parse_tree->children_[1],
+              real_parse_tree->children_[2], real_parse_tree->children_[3], real_parse_tree->children_[4]};
+          legacy.children_ = children;
+          ret = stmt_resolver_func<ObExplainResolver>(params_, legacy, stmt);
+        } else {
+          REGISTER_STMT_RESOLVER(Explain);
+        }
         break;
       }
       case T_ALTER_SYSTEM_SET: {
@@ -682,5 +701,91 @@ int ObResolver::resolve(IsPrepared if_prepared, const ParseNode &parse_tree, ObS
   return ret;
 }
 
+
+// Resolve the input for its schema without executing it. The result is an
+// ordinary native SELECT of constants; hex literals protect column names from
+// quoting and NO_BACKSLASH_ESCAPES differences.
+int ObResolver::resolve_file_describe(const ParseNode &parse_tree, ObStmt *&stmt)
+{
+  int ret = OB_SUCCESS;
+  ObStmt *query = nullptr;
+  ObResolver child(params_);
+  if (parse_tree.num_child_ != 5 || parse_tree.children_[4] == nullptr
+      || parse_tree.children_[4]->type_ != T_SELECT) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(child.resolve(IS_NOT_PREPARED_STMT, *parse_tree.children_[4], query))) {
+  } else if (OB_ISNULL(query) || !query->is_select_stmt()) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    // Returning constants must not discard the original query's privilege
+    // requirements (including base tables inside scalar subqueries).
+    ObExecContext *exec = params_.session_info_->get_cur_exec_ctx();
+    share::schema::ObStmtNeedPrivs privileges(*params_.allocator_);
+    if (OB_ISNULL(exec) || OB_ISNULL(exec->get_sql_ctx())) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(ObPrivilegeCheck::check_privilege_new(*exec->get_sql_ctx(), query, privileges))) {
+    }
+    const auto *select = static_cast<const ObSelectStmt *>(query);
+    ObSqlString sql;
+    const auto append_text = [&sql](const ObString &text) -> int {
+      int ret = sql.append("CONVERT(X'");
+      static const char digits[] = "0123456789ABCDEF";
+      for (int64_t i = 0; OB_SUCC(ret) && i < text.length(); ++i) {
+        const unsigned char c = text.ptr()[i];
+        const char hex[] = {digits[c >> 4], digits[c & 15]};
+        ret = sql.append(hex, 2);
+      }
+      if (OB_SUCC(ret)) { ret = sql.append("' USING utf8mb4)"); }
+      return ret;
+    };
+    const int64_t count = select->get_select_item_size();
+    if (count > 1024) { ret = OB_SIZE_OVERFLOW; }
+    for (int64_t i = 0; OB_SUCC(ret) && i < std::max<int64_t>(1, count); ++i) {
+      if (i) { OZ (sql.append(" UNION ALL ")); }
+      OZ (sql.append("SELECT /*+ USE_PLAN_CACHE(NONE) */ "));
+      if (count == 0) {
+        OZ (sql.append("CAST(NULL AS CHAR) AS column_name,CAST(NULL AS CHAR) AS column_type,"
+                       "CAST(NULL AS CHAR) AS `null`,CAST(NULL AS CHAR) AS `key`,"
+                       "CAST(NULL AS CHAR) AS `default`,CAST(NULL AS CHAR) AS extra WHERE 0"));
+      } else {
+        const SelectItem &item = select->get_select_item(i);
+        const ObRawExpr *expr = item.expr_;
+        CK (OB_NOT_NULL(expr));
+        const char *type = "VARCHAR";
+        bool nullable = true;
+        if (OB_SUCC(ret)) {
+          const ObObjType data_type = expr->get_data_type();
+          if (ob_is_null(data_type)) { type = "NULL"; }
+          else if (data_type == ObTinyIntType) { type = "BOOLEAN"; }
+          else if (ob_is_integer_type(data_type)) { type = "BIGINT"; }
+          else if (ob_is_float_type(data_type) || ob_is_double_type(data_type)) { type = "DOUBLE"; }
+          else if (data_type == ObDateType) { type = "DATE"; }
+          else if (ob_is_datetime_tc(data_type) || ob_is_otimestampe_tc(data_type)) { type = "DATETIME"; }
+          else if (ob_is_number_tc(data_type)) { type = "DECIMAL"; }
+          nullable = !expr->get_result_type().has_result_flag(NOT_NULL_FLAG);
+        }
+        OZ (append_text(item.alias_name_));
+        OZ (sql.append(" AS column_name,"));
+        OZ (append_text(ObString::make_string(type)));
+        OZ (sql.append(" AS column_type,"));
+        OZ (append_text(ObString::make_string(nullable ? "YES" : "NO")));
+        OZ (sql.append(" AS `null`,NULL AS `key`,NULL AS `default`,NULL AS extra"));
+      }
+      if (sql.length() > 4 * 1024 * 1024) { ret = OB_SIZE_OVERFLOW; }
+    }
+    if (OB_SUCC(ret)) {
+      ParseResult result;
+      ObParser parser(*params_.allocator_, params_.session_info_->get_sql_mode());
+      if (OB_FAIL(parser.parse(sql.string(), result))) {
+      } else if (OB_ISNULL(result.result_tree_) || result.result_tree_->num_child_ != 1
+                 || OB_ISNULL(result.result_tree_->children_[0])) {
+        ret = OB_ERR_UNEXPECTED;
+      } else {
+        ret = select_stmt_resolver_func<ObSelectResolver>(params_, *result.result_tree_->children_[0], stmt);
+      }
+    }
+  }
+  return ret;
+}
 }  // namespace sql
 }  // namespace oceanbase

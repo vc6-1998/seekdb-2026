@@ -1,0 +1,34 @@
+# owner: database-competition
+# owner group: SQL
+# description: DESCRIBE SELECT and glob discovery; independent of COPY/JOIN.
+--disable_query_log
+let $INTERFACE_DIR = $OBSERVER_DIR/file_interface_regression;
+mkdir $INTERFACE_DIR;
+let $INTERFACE_FILE = $INTERFACE_DIR/basic.csv;
+copy_file mysql_test/test_suite/file_sql/data/basic.csv $INTERFACE_FILE;
+set session enable_file_sql=ON;
+--echo # DESCRIBE reports the inferred CSV schema
+eval describe select * from read_csv('$INTERFACE_FILE',header=true,sample_size=-1) as f;
+--echo # Projection aliases preserve inferred types
+eval desc select id as renamed,active from read_csv('$INTERFACE_FILE');
+--echo # glob returns exactly one file column
+eval select substring_index(g.file,'/',-1) as file from glob('$INTERFACE_DIR/*.csv') as g order by file;
+--echo # An unmatched pattern has zero rows and a known schema
+eval select count(*) as file_count from glob('$INTERFACE_DIR/missing*');
+eval describe select * from glob('$INTERFACE_DIR/missing*');
+--disable_result_log
+--error 1054
+eval describe select missing from read_csv('$INTERFACE_FILE');
+--error 1235
+eval select * from glob('$INTERFACE_DIR/*',header=true);
+--enable_result_log
+set session enable_file_sql=OFF;
+--disable_result_log
+--error 1235
+eval describe select * from read_csv('$INTERFACE_FILE');
+--error 1235
+eval select * from glob('$INTERFACE_DIR/*');
+--enable_result_log
+remove_file $INTERFACE_FILE;
+rmdir $INTERFACE_DIR;
+--enable_query_log

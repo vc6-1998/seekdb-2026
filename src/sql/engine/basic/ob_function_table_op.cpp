@@ -58,9 +58,13 @@ int ObFunctionTableOp::inner_open()
         ret = OB_ERR_UNEXPECTED;
       } else if (OB_FAIL(FileScanReader::decode(value->get_string(), file_options_))) {
       } else if (OB_FAIL(session->get_secure_file_priv(secure_root))) {
-      } else if (OB_FAIL(FileScanReader::validate_path(secure_root, file_options_.path, canonical))) {
+      } else if (OB_FAIL(FileScanReader::validate_path(secure_root, file_options_.path, canonical,
+                                                       file_options_.format == "glob"))) {
       } else {
         file_options_.path = canonical;
+        if (file_options_.format == "glob") {
+          file_options_.secure_root.assign(secure_root.ptr(), secure_root.length());
+        }
         std::vector<int64_t> projection;
         for (int64_t i = 0; i < MY_SPEC.file_column_indices_.count(); ++i) {
           projection.push_back(MY_SPEC.file_column_indices_.at(i));

@@ -23,6 +23,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <dirent.h>
+#include <fnmatch.h>
 #include <set>
 #include <unordered_set>
 #include <rapidjson/reader.h>
@@ -384,19 +386,132 @@ int FileScanReader::validate_path(const ObString &root, const std::string &path,
   std::string checked = path;
   std::string suffix;
   if (pattern) {
-    const size_t slash = path.rfind('/');
+    const size_t wildcard = path.find_first_of("*?[");
+    const size_t slash = wildcard == std::string::npos ? path.rfind('/') : path.rfind('/', wildcard);
     checked = slash == std::string::npos ? "." : slash == 0 ? "/" : path.substr(0, slash);
     suffix = slash == std::string::npos ? path : path.substr(slash + 1);
-    if (checked.find_first_of("*?[") != std::string::npos) { return OB_NOT_SUPPORTED; }
+    // A wildcard must never conceal a parent-directory escape. Literal parents
+    // are canonicalized before expansion; traversal in the suffix is rejected.
+    size_t begin = 0;
+    while (begin <= suffix.size()) {
+      const size_t end = suffix.find('/', begin);
+      if (suffix.substr(begin, end == std::string::npos ? end : end - begin) == "..") {
+        return OB_ERR_NO_PRIV_DIRECT_PATH_ACCESS;
+      }
+      if (end == std::string::npos) { break; }
+      begin = end + 1;
+    }
   }
   char path_buffer[PATH_MAX];
-  if (::realpath(checked.c_str(), path_buffer) == nullptr) { return OB_FILE_NOT_EXIST; }
+  while (::realpath(checked.c_str(), path_buffer) == nullptr) {
+    if (!pattern || (errno != ENOENT && errno != ENOTDIR) || checked == "/" || checked == ".") {
+      return OB_FILE_NOT_EXIST;
+    }
+    // A non-existing literal parent means an empty glob, but its nearest
+    // existing ancestor must still be checked against secure_file_priv.
+    const size_t slash = checked.rfind('/');
+    const std::string component = slash == std::string::npos ? checked : checked.substr(slash + 1);
+    if (component == "..") { return OB_ERR_NO_PRIV_DIRECT_PATH_ACCESS; }
+    suffix = component + (suffix.empty() ? "" : "/") + suffix;
+    checked = slash == std::string::npos ? "." : slash == 0 ? "/" : checked.substr(0, slash);
+  }
   const std::string allowed(root_buffer), actual(path_buffer);
   if (allowed != "/" && actual != allowed
       && (actual.size() <= allowed.size() || actual.compare(0, allowed.size(), allowed) != 0 || actual[allowed.size()] != '/')) {
     return OB_ERR_NO_PRIV_DIRECT_PATH_ACCESS;
   }
   canonical = actual + (pattern ? (actual == "/" ? "" : "/") + suffix : "");
+  return OB_SUCCESS;
+}
+
+
+int FileScanReader::discover(const std::string &root, const std::string &pattern,
+                              std::vector<std::string> &files)
+{
+  files.clear();
+  const ObString allowed(static_cast<int32_t>(root.size()), root.data());
+  std::string canonical;
+  int ret = validate_path(allowed, pattern, canonical, true);
+  if (ret != OB_SUCCESS) { return ret; }
+  const size_t wildcard = canonical.find_first_of("*?[");
+  const size_t slash = wildcard == std::string::npos ? canonical.rfind('/') : canonical.rfind('/', wildcard);
+  const std::string base = slash == 0 ? "/" : canonical.substr(0, slash);
+  std::vector<std::string> parts;
+  size_t begin = slash + 1;
+  while (begin < canonical.size()) {
+    size_t end = canonical.find('/', begin);
+    if (end == std::string::npos) { end = canonical.size(); }
+    if (end != begin && canonical.substr(begin, end - begin) != ".") { parts.push_back(canonical.substr(begin, end - begin)); }
+    begin = end + 1;
+  }
+  if (parts.empty()) { return OB_SUCCESS; }
+  struct Pending { std::string path; size_t part; size_t depth; };
+  std::vector<Pending> pending{{base, 0, 0}};
+  std::set<std::string> visited;
+  std::set<std::string> matches;
+  size_t entries = 0, bytes = 0, work_bytes = base.size() + sizeof(Pending);
+  struct CloseDirectory { void operator()(DIR *dir) const { if (dir) { ::closedir(dir); } } };
+  while (!pending.empty()) {
+    if ((ret = THIS_WORKER.check_status()) != OB_SUCCESS) { return ret; }
+    Pending current = std::move(pending.back()); pending.pop_back();
+    if (current.depth > 64 || pending.size() > 16384 || visited.size() >= 65536) { return OB_SIZE_OVERFLOW; }
+    if (!visited.insert(current.path + '\0' + std::to_string(current.part)).second) { continue; }
+    work_bytes += current.path.size() + 96;
+    if (work_bytes > file_max_record) { return OB_SIZE_OVERFLOW; }
+    const bool recursive = parts[current.part] == "**";
+    if (recursive && current.part + 1 < parts.size()) {
+      work_bytes += current.path.size() + sizeof(Pending);
+      if (work_bytes > file_max_record) { return OB_SIZE_OVERFLOW; }
+      pending.push_back({current.path, current.part + 1, current.depth});
+    }
+    std::string verified;
+    ret = validate_path(allowed, current.path, verified);
+    if (ret == OB_FILE_NOT_EXIST) { continue; }
+    if (ret != OB_SUCCESS) { return ret; }
+    const int fd = ::open(verified.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) {
+      if (errno == ENOENT || errno == ENOTDIR) { continue; }
+      return errno == EACCES ? OB_ERR_NO_PRIV_DIRECT_PATH_ACCESS : OB_IO_ERROR;
+    }
+    DIR *opened = ::fdopendir(fd);
+    if (opened == nullptr) { ::close(fd); return OB_IO_ERROR; }
+    std::unique_ptr<DIR, CloseDirectory> dir(opened);
+    for (;;) {
+      errno = 0;
+      const auto *entry = ::readdir(dir.get());
+      if (entry == nullptr) { if (errno != 0) { return OB_IO_ERROR; } break; }
+      if (++entries > 65536) { return OB_SIZE_OVERFLOW; }
+      if ((entries & 255) == 0 && (ret = THIS_WORKER.check_status()) != OB_SUCCESS) { return ret; }
+      const std::string name(entry->d_name);
+      if (name == "." || name == ".." || (recursive ? name[0] == '.' : ::fnmatch(parts[current.part].c_str(), name.c_str(), FNM_PERIOD) != 0)) { continue; }
+      const std::string path = verified + (verified == "/" ? "" : "/") + name;
+      if (path.size() >= PATH_MAX) { return OB_SIZE_OVERFLOW; }
+      struct stat status;
+      if (::fstatat(::dirfd(dir.get()), name.c_str(), &status, AT_SYMLINK_NOFOLLOW) != 0) { return OB_IO_ERROR; }
+      if (S_ISDIR(status.st_mode)) {
+        if (recursive || current.part + 1 < parts.size()) {
+          work_bytes += path.size() + sizeof(Pending);
+          if (pending.size() >= 16384 || work_bytes > file_max_record) { return OB_SIZE_OVERFLOW; }
+          pending.push_back({path, recursive ? current.part : current.part + 1, current.depth + 1});
+        }
+      } else if (current.part + 1 == parts.size()) {
+        // Symlink directories are never traversed. A file symlink must resolve
+        // inside secure_file_priv, just like the read_* entry points.
+        std::string file;
+        if (S_ISLNK(status.st_mode)) {
+          ret = validate_path(allowed, path, file);
+          if (ret == OB_FILE_NOT_EXIST) { continue; }
+          if (ret != OB_SUCCESS) { return ret; }
+          if (::stat(file.c_str(), &status) != 0) { return OB_IO_ERROR; }
+        } else { file = path; }
+        if (S_ISREG(status.st_mode) && matches.insert(file).second) {
+          bytes += file.size() + sizeof(std::string);
+          if (matches.size() > 16384 || bytes > file_max_record) { return OB_SIZE_OVERFLOW; }
+        }
+      }
+    }
+  }
+  files.assign(matches.begin(), matches.end());
   return OB_SUCCESS;
 }
 
@@ -411,6 +526,7 @@ void FileScanReader::close()
 
 int FileScanReader::check_unchanged()
 {
+  if (options_.format == "glob") { return OB_SUCCESS; }
   struct stat descriptor, pathname;
   if (file_ == nullptr || ::fstat(::fileno(file_), &descriptor) != 0
       || ::stat(options_.path.c_str(), &pathname) != 0
@@ -430,7 +546,11 @@ int FileScanReader::open(const FileScanOptions &options, const std::vector<int64
   record_line_ = 1;
   column_ = 1;
   rows_ = 0;
-  if (options.format != "csv" && options.format != "json" && options.format != "parquet") { return fail(OB_NOT_SUPPORTED, "unsupported file format"); }
+  if (options.format == "glob") {
+    const int ret = discover(options.secure_root, options.path, names_);
+    return ret == OB_SUCCESS ? ret : fail(ret, "glob discovery failed or exceeded its resource limit");
+  }
+  if (options.format != "csv" && options.format != "json" && options.format != "parquet" && options.format != "glob") { return fail(OB_NOT_SUPPORTED, "unsupported file format"); }
   if (options.format == "csv" && (options.delimiter == '\0' || options.delimiter == '\r'
       || options.delimiter == '\n' || options.quote == '\0' || options.quote == '\r'
       || options.quote == '\n' || options.escape == '\0' || options.escape == '\r'
@@ -486,6 +606,7 @@ int FileScanReader::open(const FileScanOptions &options, const std::vector<int64
 }
 
 int FileScanReader::rescan() {
+  if (options_.format == "glob") { rows_ = 0; return OB_SUCCESS; }
   const FileScanOptions saved = options_;
   const auto projection = projection_;
   return open(saved, project_all_ ? nullptr : &projection);
@@ -634,7 +755,10 @@ int FileScanReader::next(std::vector<FileCell> &cells)
 {
   int ret = check_unchanged();
   if (OB_SUCC(ret)) {
-    if (options_.format == "csv") {
+    if (options_.format == "glob") {
+      if (rows_ == static_cast<int64_t>(names_.size())) { ret = OB_ITER_END; }
+      else { cells.assign(1, FileCell()); cells[0].text = names_[rows_++]; cells[0].is_null = false; }
+    } else if (options_.format == "csv") {
       if (OB_FAIL(read_csv(cells))) {
       } else if (cells.size() != options_.columns.size()) { ret = fail(OB_INVALID_ARGUMENT, "CSV field count does not match header/schema"); }
     } else if (options_.format == "json") { ret = read_json(cells, false); }
@@ -652,6 +776,17 @@ int FileScanReader::infer(FileScanOptions &options)
   // Inference is a fresh pass, even when the caller reuses a previous result.
   options.columns.clear();
   options.fingerprint.clear();
+  if (options.format == "glob") {
+    std::string verified;
+    const int ret = validate_path(ObString(options.secure_root.size(), options.secure_root.data()),
+                                  options.path, verified, true);
+    if (ret != OB_SUCCESS) { return ret; }
+    options.path = verified;
+    options.fingerprint = "glob";
+    FileColumn column; column.name = "file"; column.type = FileColumnType::VARCHAR;
+    column.max_length = PATH_MAX; options.columns.push_back(column);
+    return OB_SUCCESS;
+  }
   FileScanReader reader;
   int ret = reader.open(options);
   if (OB_FAIL(ret)) { return ret; }
@@ -725,6 +860,7 @@ int FileScanReader::encode(const FileScanOptions &options, ObIAllocator &allocat
   std::string bytes("FSC2");
   file_pack(bytes, options.path); file_pack(bytes, options.format); file_pack(bytes, options.fingerprint);
   file_pack(bytes, options.null_string);
+  if (options.format == "glob") { file_pack(bytes, options.secure_root); }
   bytes.push_back(options.header); bytes.push_back(options.delimiter); bytes.push_back(options.quote); bytes.push_back(options.escape);
   file_pack(bytes, std::to_string(options.columns.size()));
   for (const auto &column : options.columns) {
@@ -741,6 +877,9 @@ int FileScanReader::decode(const ObString &encoded, FileScanOptions &options)
       || !file_unpack(encoded, pos, options.path) || !file_unpack(encoded, pos, options.format)
       || !file_unpack(encoded, pos, options.fingerprint) || !file_unpack(encoded, pos, options.null_string)
       || pos + 4 > static_cast<size_t>(encoded.length())) { return OB_INVALID_DATA; }
+  if (options.format == "glob" && (!file_unpack(encoded, pos, options.secure_root)
+      || options.secure_root.empty() || options.secure_root.find('\0') != std::string::npos)) { return OB_INVALID_DATA; }
+  if (pos + 4 > static_cast<size_t>(encoded.length())) { return OB_INVALID_DATA; }
   const unsigned char header = encoded.ptr()[pos++];
   if (header > 1) { return OB_INVALID_DATA; }
   options.header = header != 0; options.delimiter = encoded.ptr()[pos++];
@@ -750,7 +889,7 @@ int FileScanReader::decode(const ObString &encoded, FileScanOptions &options)
   char *end = nullptr;
   const long count = std::strtol(count_text.c_str(), &end, 10);
   if (end != count_text.c_str() + count_text.size() || count < 0 || count > static_cast<long>(file_max_columns)) { return OB_INVALID_DATA; }
-  if ((options.format != "csv" && options.format != "json" && options.format != "parquet")
+  if ((options.format != "csv" && options.format != "json" && options.format != "parquet" && options.format != "glob")
       || options.path.empty() || options.fingerprint.empty()
       || options.delimiter == '\0' || options.delimiter == '\n' || options.delimiter == '\r'
       || options.quote == '\0' || options.quote == '\n' || options.quote == '\r'

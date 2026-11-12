@@ -18,6 +18,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--build-dir', type=Path)
     parser.add_argument('--report-dir', required=True, type=Path)
+    parser.add_argument('--gtest-filter', default='*')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[4]
     build = (args.build_dir or root / 'build_release').resolve()
@@ -36,7 +37,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='seekdb-csv-unit-') as temporary:
         work = Path(temporary)
         objects = []
-        for source in ['test_csv_reader.cpp', 'test_jsonl_reader.cpp', 'test_parquet_reader.cpp']:
+        for source in ['test_csv_reader.cpp', 'test_jsonl_reader.cpp', 'test_parquet_reader.cpp', 'test_file_interface.cpp']:
             source_path = Path(__file__).with_name(source)
             if not source_path.exists():
                 continue
@@ -53,7 +54,7 @@ def main():
         libraries = root / 'deps/3rd/usr/local/oceanbase/deps/devel/lib'
         link[index:index] = objects + [str(libraries / 'libgtest_main.a'), str(libraries / 'libgtest.a')]
         run(link, build / 'src/observer', 'unit-link.log')
-        run([str(work / 'csv_tests'), '--gtest_output=xml:' + str(reports / 'unit-tests.xml')], work, 'unit-tests.log')
+        run([str(work / 'csv_tests'), '--gtest_output=xml:' + str(reports / 'unit-tests.xml'), '--gtest_filter=' + args.gtest_filter], work, 'unit-tests.log')
     print((reports / 'unit-tests.log').read_text())
 
 
