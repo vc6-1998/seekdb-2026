@@ -1,0 +1,33 @@
+# owner: vc6-1998
+# owner group: storage
+# description: boolean-only fulltext COUNT preserves score-sensitive queries
+--result_format 4
+set names utf8mb4;
+use test;
+--disable_warnings
+drop table if exists fts_count_membership;
+--enable_warnings
+create table fts_count_membership(id int primary key, category int, body text, fulltext index fti(body) with parser beng) default charset=utf8mb4;
+insert into fts_count_membership values (1,1,'database search engine database'),(2,1,'database performance'),(3,2,'search engine'),(4,2,'unrelated content'),(5,3,'database search'),(6,3,'the and');
+select count(*) from fts_count_membership where match(body) against('database search');
+select count(distinct category),count(body) from fts_count_membership where match(body) against('database search');
+select count(*) from fts_count_membership where match(body) against('database search') and category=1;
+select count(*) from fts_count_membership where match(body) against('database search')>0;
+select count(*) from fts_count_membership where match(body) against('database search')>0.5;
+select count(*) from fts_count_membership where match(body) against('database search')=0;
+select count(*) from fts_count_membership where match(body) against('database search') or category=2;
+select count(*) from fts_count_membership where match(body) against('database') and match(body) against('search');
+select id,round(match(body) against('database search'),12) as score from fts_count_membership where match(body) against('database search') order by score desc,id;
+select count(*),round(sum(match(body) against('database search')),12) from fts_count_membership where match(body) against('database search');
+select count(*) from (select id from fts_count_membership where match(body) against('database search') limit 2) t;
+select count(*) from fts_count_membership where match(body) against('');
+prepare membership_stmt from 'select count(*) from fts_count_membership where match(body) against(?) > ?';
+set @query='database search', @threshold=0;
+execute membership_stmt using @query,@threshold;
+set @threshold=0.5;
+execute membership_stmt using @query,@threshold;
+set @threshold=0;
+execute membership_stmt using @query,@threshold;
+deallocate prepare membership_stmt;
+select count(*) from fts_count_membership where match(body) against('database search zzqaa zzqab zzqac zzqad zzqae zzqaf zzqag zzqah zzqai zzqaj zzqak zzqal zzqam zzqan zzqao zzqap zzqaq zzqar zzqas zzqat zzqau zzqav zzqaw zzqax zzqay zzqaz zzqba zzqbb zzqbc zzqbd zzqbe zzqbf zzqbg zzqbh zzqbi zzqbj zzqbk zzqbl zzqbm zzqbn zzqbo zzqbp zzqbq zzqbr zzqbs zzqbt zzqbu zzqbv zzqbw zzqbx zzqby zzqbz zzqca zzqcb zzqcc zzqcd zzqce zzqcf zzqcg zzqch zzqci zzqcj zzqck zzqcl zzqcm zzqcn zzqco zzqcp zzqcq zzqcr zzqcs zzqct zzqcu zzqcv zzqcw zzqcx zzqcy zzqcz zzqda zzqdb zzqdc zzqdd zzqde zzqdf zzqdg zzqdh zzqdi zzqdj zzqdk zzqdl zzqdm zzqdn zzqdo zzqdp zzqdq zzqdr zzqds zzqdt zzqdu zzqdv zzqdw zzqdx zzqdy zzqdz zzqea zzqeb zzqec zzqed zzqee zzqef zzqeg zzqeh zzqei zzqej zzqek zzqel zzqem zzqen zzqeo zzqep zzqeq zzqer zzqes zzqet zzqeu zzqev zzqew zzqex zzqey zzqez zzqfa zzqfb zzqfc zzqfd zzqfe zzqff zzqfg zzqfh zzqfi zzqfj zzqfk zzqfl zzqfm zzqfn zzqfo zzqfp zzqfq zzqfr zzqfs zzqft zzqfu zzqfv zzqfw zzqfx zzqfy zzqfz zzqga zzqgb zzqgc zzqgd zzqge zzqgf zzqgg zzqgh zzqgi zzqgj zzqgk zzqgl zzqgm zzqgn zzqgo zzqgp zzqgq zzqgr zzqgs zzqgt zzqgu zzqgv zzqgw zzqgx zzqgy zzqgz zzqha zzqhb zzqhc zzqhd zzqhe zzqhf zzqhg zzqhh zzqhi zzqhj zzqhk zzqhl zzqhm zzqhn zzqho zzqhp zzqhq zzqhr zzqhs zzqht zzqhu zzqhv zzqhw zzqhx zzqhy zzqhz zzqia zzqib zzqic zzqid zzqie zzqif zzqig zzqih zzqii zzqij zzqik zzqil zzqim zzqin zzqio zzqip zzqiq zzqir zzqis zzqit zzqiu zzqiv zzqiw zzqix zzqiy zzqiz zzqja zzqjb zzqjc zzqjd zzqje zzqjf zzqjg zzqjh zzqji zzqjj zzqjk zzqjl zzqjm zzqjn zzqjo zzqjp zzqjq zzqjr zzqjs zzqjt zzqju zzqjv zzqjw zzqjx zzqjy zzqjz zzqka zzqkb zzqkc zzqkd zzqke zzqkf zzqkg zzqkh zzqki zzqkj');
+drop table fts_count_membership;

@@ -23,6 +23,22 @@ namespace oceanbase
 namespace storage
 {
 
+// Binary VARCHAR identifiers use byte order, without character-set conversion.
+static int compare_binary_retrieval_ids(const ObDatum &left, const ObDatum &right,
+                                        int &cmp_ret, const ObDatumAccessContext *)
+{
+  if (left.is_null() || right.is_null()) {
+    cmp_ret = left.is_null() ? (right.is_null() ? 0 : -1) : 1;
+  } else {
+    const int64_t size = MIN(left.len_, right.len_);
+    cmp_ret = size == 0 ? 0 : MEMCMP(left.ptr_, right.ptr_, size);
+    if (cmp_ret == 0) {
+      cmp_ret = left.len_ < right.len_ ? -1 : (left.len_ > right.len_ ? 1 : 0);
+    }
+  }
+  return OB_SUCCESS;
+}
+
 ObSRMergeCmp::ObSRMergeCmp()
   : cmp_func_(nullptr),
     iter_ids_(nullptr),
@@ -40,7 +56,8 @@ int ObSRMergeCmp::init(
   } else {
     iter_ids_ = iter_ids;
     common::ObDatumBasicFuncs *basic_funcs = ObDatumFuncs::get_basic_func(id_meta.type_, id_meta.cs_type_);
-    cmp_func_ = basic_funcs->null_first_cmp_;
+    cmp_func_ = id_meta.type_ == ObVarcharType && id_meta.cs_type_ == CS_TYPE_BINARY
+        ? compare_binary_retrieval_ids : basic_funcs->null_first_cmp_;
     if (OB_ISNULL(cmp_func_)) {
       ret = OB_ERR_UNEXPECTED;
     } else {
@@ -352,6 +369,14 @@ int ObSRDaaTIterImpl::filter_on_demand(const int64_t count, const double relevan
   ObExpr *filter_expr = iter_param_->filter_expr_;
   ObExpr *relevance_proj_expr = iter_param_->relevance_proj_expr_;
   ObEvalCtx *eval_ctx = iter_param_->eval_ctx_;
+  // The count-only path only accepts a direct MATCH truth predicate. Its
+  // positive membership value is already known; avoid scalar SQL evaluation.
+  if (nullptr == iter_param_->relevance_expr_ && nullptr != filter_expr
+      && T_OP_BOOL == filter_expr->type_ && filter_expr->arg_cnt_ == 1
+      && filter_expr->args_[0] == relevance_proj_expr) {
+    need_project = relevance != 0.0;
+    return ret;
+  }
   ObEvalCtx::BatchInfoScopeGuard guard(*eval_ctx);
 
   if (!iter_param_->need_filter()) {

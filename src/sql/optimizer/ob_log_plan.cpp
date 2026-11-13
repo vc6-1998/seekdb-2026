@@ -34,6 +34,7 @@
 #include "sql/optimizer/ob_log_function_table.h"
 #include "sql/optimizer/ob_log_json_table.h"
 #include "sql/rewrite/ob_transform_utils.h"
+#include "sql/resolver/dml/ob_stmt_expr_visitor.h"
 #include "sql/optimizer/ob_log_exchange.h"
 #include "sql/optimizer/ob_log_values.h"
 #include "sql/optimizer/ob_log_temp_table_insert.h"
@@ -12167,6 +12168,65 @@ int ObLogPlan::prepare_text_retrieval_merge(const ObIArray<ObRawExpr *> &merge_m
   return ret;
 }
 
+// COUNT needs membership, not the BM25 value. Keep score-sensitive and ranking
+// queries on the normal path. Score comparisons also keep the normal path.
+static int check_count_only_match_score(const ObDMLStmt *stmt,
+                                        ObMatchFunRawExpr *match_expr,
+                                        bool &need_score)
+{
+  int ret = OB_SUCCESS;
+  need_score = true;
+  if (nullptr == stmt || nullptr == match_expr || !stmt->is_select_stmt()
+      || NATURAL_LANGUAGE_MODE != match_expr->get_mode_flag()) {
+    return ret;
+  }
+  const ObSelectStmt *select = static_cast<const ObSelectStmt *>(stmt);
+  if (!select->is_scala_group_by() || !select->is_single_table_stmt()
+      || select->get_window_func_count() != 0 || select->get_subquery_expr_size() != 0) {
+    return ret;
+  }
+  for (int64_t i = 0; i < select->get_aggr_items().count(); ++i) {
+    if (nullptr == select->get_aggr_items().at(i)
+        || T_FUN_COUNT != select->get_aggr_items().at(i)->get_expr_type()) {
+      return ret;
+    }
+  }
+  ObSEArray<ObRawExpr *, 16> non_filters;
+  ObStmtExprGetter getter;
+  getter.set_relation_scope();
+  getter.remove_scope(SCOPE_WHERE);
+  if (OB_FAIL(stmt->get_relation_exprs(non_filters, getter))) {
+  }
+  for (int64_t i = 0; OB_SUCC(ret) && i < non_filters.count(); ++i) {
+    if (nullptr == non_filters.at(i) || non_filters.at(i)->has_flag(CNT_MATCH_EXPR)) {
+      return ret;
+    }
+  }
+  bool found_match = false;
+  const ObIArray<ObRawExpr *> &filters = stmt->get_condition_exprs();
+  for (int64_t i = 0; OB_SUCC(ret) && i < filters.count(); ++i) {
+    ObSEArray<ObMatchFunRawExpr *, 2> matches;
+    if (OB_FAIL(ObRawExprUtils::extract_match_exprs(filters.at(i), matches))) {
+    }
+    for (int64_t j = 0; OB_SUCC(ret) && j < matches.count(); ++j) {
+      if (matches.at(j) != match_expr) {
+        return ret;
+      }
+      found_match = true;
+    }
+    if (OB_SUCC(ret) && !matches.empty() && filters.at(i) != match_expr
+        && !(T_OP_BOOL == filters.at(i)->get_expr_type()
+             && filters.at(i)->get_param_count() == 1
+             && filters.at(i)->get_param_expr(0) == match_expr)) {
+      return ret;
+    }
+  }
+  if (OB_SUCC(ret) && found_match) {
+    need_score = false;
+  }
+  return ret;
+}
+
 int ObLogPlan::prepare_text_retrieval_info(const uint64_t ref_table_id,
                                            const uint64_t index_table_id,
                                            ObMatchFunRawExpr *match_against,
@@ -12251,18 +12311,8 @@ int ObLogPlan::prepare_text_retrieval_info(const uint64_t ref_table_id,
     }
   }
   if (OB_SUCC(ret)) {
-    /*
-    if (OB_FAIL(ObTransformUtils::check_need_calc_match_score(get_optimizer_context().get_exec_ctx(),
-                                                              get_stmt(),
-                                                              match_against,
-                                                              need_calc_relevance,
-                                                              constraints))) {
-      LOG_WARN("failed to check need calc relevance", K(ret));
-    } else if (!need_calc_relevance &&
-               OB_FAIL(append_array_no_dup(get_optimizer_context().get_query_ctx()->all_expr_constraints_, constraints))) {
-      LOG_WARN("failed to append array no dup", K(ret));
+    if (OB_FAIL(check_count_only_match_score(get_stmt(), match_against, need_calc_relevance))) {
     }
-    */
     tr_info.match_expr_ = match_against;
     tr_info.inv_idx_tid_ = inv_idx_tid;
     tr_info.fwd_idx_tid_ = fwd_idx_tid;
