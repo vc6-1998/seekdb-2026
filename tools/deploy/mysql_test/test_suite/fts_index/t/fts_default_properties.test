@@ -1,0 +1,18 @@
+# owner: vc6-1998
+# owner group: storage
+# description: default fulltext parser properties match explicit defaults
+--result_format 4
+set names utf8mb4;
+select tokenize('OceanBase 数据库 全文索引 café PERFORMANCE 123 the and','ik','[{"output":"default"}]') = tokenize('OceanBase 数据库 全文索引 café PERFORMANCE 123 the and','ik','[{"output":"default"},{"additional_args":[{"ik_mode":"smart"}]}]') as defaults_match;
+select tokenize('OceanBase 数据库 全文索引 café PERFORMANCE 123 the and','ik','[{"output":"all"}]') = tokenize('OceanBase 数据库 全文索引 café PERFORMANCE 123 the and','ik','[{"output":"all"},{"additional_args":[{"ik_mode":"smart"}]}]') as defaults_match;
+select tokenize('OceanBase 数据库 全文索引 café PERFORMANCE 123 the and','beng','[{"output":"default"}]') = tokenize('OceanBase 数据库 全文索引 café PERFORMANCE 123 the and','beng','[{"output":"default"},{"additional_args":[{"min_token_size":3},{"max_token_size":84}]}]') as defaults_match;
+select tokenize('OceanBase 数据库 全文索引 café PERFORMANCE 123 the and','beng','[{"output":"all"}]') = tokenize('OceanBase 数据库 全文索引 café PERFORMANCE 123 the and','beng','[{"output":"all"},{"additional_args":[{"min_token_size":3},{"max_token_size":84}]}]') as defaults_match;
+select tokenize('OceanBase 数据库 全文索引 café PERFORMANCE 123 the and','space','[{"output":"default"}]') = tokenize('OceanBase 数据库 全文索引 café PERFORMANCE 123 the and','space','[{"output":"default"},{"additional_args":[{"min_token_size":3},{"max_token_size":84}]}]') as defaults_match;
+select tokenize('OceanBase 数据库 全文索引 café PERFORMANCE 123 the and','space','[{"output":"all"}]') = tokenize('OceanBase 数据库 全文索引 café PERFORMANCE 123 the and','space','[{"output":"all"},{"additional_args":[{"min_token_size":3},{"max_token_size":84}]}]') as defaults_match;
+select tokenize('OceanBase 数据库 全文索引 café PERFORMANCE 123 the and','ngram','[{"output":"default"}]') = tokenize('OceanBase 数据库 全文索引 café PERFORMANCE 123 the and','ngram','[{"output":"default"},{"additional_args":[{"ngram_token_size":2}]}]') as defaults_match;
+select tokenize('OceanBase 数据库 全文索引 café PERFORMANCE 123 the and','ngram','[{"output":"all"}]') = tokenize('OceanBase 数据库 全文索引 café PERFORMANCE 123 the and','ngram','[{"output":"all"},{"additional_args":[{"ngram_token_size":2}]}]') as defaults_match;
+select tokenize('OceanBase 数据库 全文索引 café PERFORMANCE 123 the and','ngram2','[{"output":"default"}]') = tokenize('OceanBase 数据库 全文索引 café PERFORMANCE 123 the and','ngram2','[{"output":"default"},{"additional_args":[{"min_ngram_size":2},{"max_ngram_size":3}]}]') as defaults_match;
+select tokenize('OceanBase 数据库 全文索引 café PERFORMANCE 123 the and','ngram2','[{"output":"all"}]') = tokenize('OceanBase 数据库 全文索引 café PERFORMANCE 123 the and','ngram2','[{"output":"all"},{"additional_args":[{"min_ngram_size":2},{"max_ngram_size":3}]}]') as defaults_match;
+select tokenize('', 'ik'), tokenize(cast(null as char character set utf8mb4), 'ik');
+--error ER_NOT_SUPPORTED_YET
+select tokenize(null, 'ik');
