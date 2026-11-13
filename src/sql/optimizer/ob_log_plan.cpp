@@ -12171,6 +12171,7 @@ int ObLogPlan::prepare_text_retrieval_merge(const ObIArray<ObRawExpr *> &merge_m
 // COUNT needs membership, not the BM25 value. Keep score-sensitive and ranking
 // queries on the normal path. Score comparisons also keep the normal path.
 static int check_count_only_match_score(const ObDMLStmt *stmt,
+                                        const ObDMLStmt *root_stmt,
                                         ObMatchFunRawExpr *match_expr,
                                         bool &need_score)
 {
@@ -12180,8 +12181,13 @@ static int check_count_only_match_score(const ObDMLStmt *stmt,
       || NATURAL_LANGUAGE_MODE != match_expr->get_mode_flag()) {
     return ret;
   }
+  if (nullptr != root_stmt && root_stmt->is_explain_stmt()) {
+    root_stmt = static_cast<const ObExplainStmt *>(root_stmt)->get_explain_query_stmt();
+  }
   const ObSelectStmt *select = static_cast<const ObSelectStmt *>(stmt);
-  if (!select->is_scala_group_by() || !select->is_single_table_stmt()
+  if ((!select->is_scala_group_by()
+       && !ObTransformUtils::is_count_star_only_view(root_stmt, stmt))
+      || !select->is_single_table_stmt()
       || select->get_window_func_count() != 0 || select->get_subquery_expr_size() != 0) {
     return ret;
   }
@@ -12311,7 +12317,9 @@ int ObLogPlan::prepare_text_retrieval_info(const uint64_t ref_table_id,
     }
   }
   if (OB_SUCC(ret)) {
-    if (OB_FAIL(check_count_only_match_score(get_stmt(), match_against, need_calc_relevance))) {
+    if (OB_FAIL(check_count_only_match_score(get_stmt(),
+                                                get_optimizer_context().get_root_stmt(),
+                                                match_against, need_calc_relevance))) {
     }
     tr_info.match_expr_ = match_against;
     tr_info.inv_idx_tid_ = inv_idx_tid;

@@ -1,0 +1,174 @@
+result_format: 4
+set names utf8mb4;
+use test;
+drop table if exists fts_count_limit;
+create table fts_count_limit(id int primary key, marker int, body text, fulltext index fti(body) with parser beng) default charset=utf8mb4;
+insert into fts_count_limit values (1,null,'alpha alpha beta'),(2,2,'alpha beta'),(3,null,'alpha gamma'),(4,4,'beta delta'),(5,5,'epsilon'),(6,6,null);
+select id,round(match(body) against('alpha beta'),12) as score from fts_count_limit where match(body) against('alpha beta') order by score desc,id;
++----+----------------+
+| id | score          |
++----+----------------+
+|  1 | 0.778334035540 |
+|  2 | 0.743243243243 |
+|  3 | 0.371621621622 |
+|  4 | 0.371621621622 |
++----+----------------+
+select count(*) from (select id from fts_count_limit where match(body) against('alpha beta') limit 0) t;
++----------+
+| count(*) |
++----------+
+|        0 |
++----------+
+select count(*) from (select id from fts_count_limit where match(body) against('alpha beta') limit 1) t;
++----------+
+| count(*) |
++----------+
+|        1 |
++----------+
+select count(*) from (select id from fts_count_limit where match(body) against('alpha beta') limit 3) t;
++----------+
+| count(*) |
++----------+
+|        3 |
++----------+
+select count(*) from (select id from fts_count_limit where match(body) against('alpha beta') limit 10) t;
++----------+
+| count(*) |
++----------+
+|        4 |
++----------+
+select count(*) from (select id from fts_count_limit where match(body) against('alpha beta') limit 2 offset 1) t;
++----------+
+| count(*) |
++----------+
+|        2 |
++----------+
+select count(*) from (select id from fts_count_limit where match(body) against('alpha beta') limit 2 offset 4) t;
++----------+
+| count(*) |
++----------+
+|        0 |
++----------+
+select count(*) from (select id from fts_count_limit where match(body) against('no_matching_term') limit 2) t;
++----------+
+| count(*) |
++----------+
+|        0 |
++----------+
+select count(*) from (select id from fts_count_limit where match(body) against('') limit 2) t;
++----------+
+| count(*) |
++----------+
+|        0 |
++----------+
+select count(*) from (select id,marker from fts_count_limit where match(body) against('alpha beta') limit 3 offset 1) t;
++----------+
+| count(*) |
++----------+
+|        3 |
++----------+
+select count(*) from (select id,1 as tag from fts_count_limit where match(body) against('alpha beta') limit 3) t;
++----------+
+| count(*) |
++----------+
+|        3 |
++----------+
+select count(*) from (select id+1 as value from fts_count_limit where match(body) against('alpha beta') limit 3) t;
++----------+
+| count(*) |
++----------+
+|        3 |
++----------+
+select count(*) from (select match(body) against('alpha beta') as score from fts_count_limit where match(body) against('alpha beta') limit 2) t where score>0.6;
++----------+
+| count(*) |
++----------+
+|        2 |
++----------+
+select count(marker) from (select marker from fts_count_limit where match(body) against('alpha beta') limit 2) t;
++---------------+
+| count(marker) |
++---------------+
+|             1 |
++---------------+
+select count(*),min(id) from (select id from fts_count_limit where match(body) against('alpha beta') limit 2) t;
++----------+---------+
+| count(*) | min(id) |
++----------+---------+
+|        2 |       1 |
++----------+---------+
+select sum(id) from (select id from fts_count_limit where match(body) against('alpha beta') limit 2) t;
++---------+
+| sum(id) |
++---------+
+|       3 |
++---------+
+select count(*) from (select id from fts_count_limit where match(body) against('alpha beta') limit 2) t where id>2;
++----------+
+| count(*) |
++----------+
+|        0 |
++----------+
+select count(*) from (select distinct marker from fts_count_limit where match(body) against('alpha beta') limit 3) t;
++----------+
+| count(*) |
++----------+
+|        3 |
++----------+
+select count(*) from (select id from fts_count_limit where match(body) against('alpha beta') order by match(body) against('alpha beta') desc,id limit 2) t;
++----------+
+| count(*) |
++----------+
+|        2 |
++----------+
+select count(*) from (select id from fts_count_limit where match(body) against('alpha beta')>0.6 limit 2) t;
++----------+
+| count(*) |
++----------+
+|        2 |
++----------+
+prepare count_limit_stmt from 'select count(*) from (select id from fts_count_limit where match(body) against(?) limit ? offset ?) t';
+set @words='alpha beta',@n=3,@skip=0;
+execute count_limit_stmt using @words,@n,@skip;
++----------+
+| count(*) |
++----------+
+|        3 |
++----------+
+set @n=0;
+execute count_limit_stmt using @words,@n,@skip;
++----------+
+| count(*) |
++----------+
+|        0 |
++----------+
+set @n=2,@skip=3;
+execute count_limit_stmt using @words,@n,@skip;
++----------+
+| count(*) |
++----------+
+|        1 |
++----------+
+set @n=8,@skip=0;
+execute count_limit_stmt using @words,@n,@skip;
++----------+
+| count(*) |
++----------+
+|        4 |
++----------+
+deallocate prepare count_limit_stmt;
+update fts_count_limit set body='epsilon' where id=2;
+select count(*) from (select id from fts_count_limit where match(body) against('alpha beta') limit 10) t;
++----------+
+| count(*) |
++----------+
+|        3 |
++----------+
+delete from fts_count_limit where id=3;
+select count(*) from (select id from fts_count_limit where match(body) against('alpha beta') limit 10) t;
++----------+
+| count(*) |
++----------+
+|        2 |
++----------+
+drop table fts_count_limit;

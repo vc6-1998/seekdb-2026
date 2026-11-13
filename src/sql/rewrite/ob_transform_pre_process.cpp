@@ -179,7 +179,9 @@ int ObTransformPreProcess::transform_one_stmt(common::ObIArray<ObParentDMLStmt> 
     }
     if (OB_SUCC(ret)) {
       if (stmt->get_match_exprs().count() > 0 &&
-          OB_FAIL(preserve_order_for_fulltext_search(stmt, is_happened))) {
+          OB_FAIL(preserve_order_for_fulltext_search(stmt,
+                parent_stmts.empty() ? nullptr : parent_stmts.at(parent_stmts.count() - 1).stmt_,
+                is_happened))) {
       } else {
         trans_happened |= is_happened;
       }
@@ -3790,7 +3792,9 @@ int ObTransformPreProcess::do_flatten_conditions(ObDMLStmt *stmt, ObIArray<ObRaw
 
 // full-text index queries on a single base table are processed with order preservation. 
 // (Order is not preserved in multi-table join scenarios.)
-int ObTransformPreProcess::preserve_order_for_fulltext_search(ObDMLStmt *stmt, bool& trans_happened)
+int ObTransformPreProcess::preserve_order_for_fulltext_search(ObDMLStmt *stmt,
+                                                               ObDMLStmt *parent_stmt,
+                                                               bool& trans_happened)
 {
   int ret = OB_SUCCESS;
   trans_happened = false;
@@ -3798,6 +3802,34 @@ int ObTransformPreProcess::preserve_order_for_fulltext_search(ObDMLStmt *stmt, b
   ObRawExpr *match_expr = nullptr;
   if (OB_ISNULL(stmt)) {
     ret = OB_ERR_UNEXPECTED;
+  } else if (ObTransformUtils::is_count_star_only_view(parent_stmt, stmt)) {
+    // Only cardinality reaches the consumer, including after LIMIT/OFFSET.
+    // FTS disables the normal project-pruning pass. Prune plain, unused columns
+    // here as well, otherwise an index-only count still performs table lookups.
+    ObSelectStmt *view = static_cast<ObSelectStmt *>(stmt);
+    ObSqlBitSet<> removed_idxs;
+    bool plain_projection = true;
+    bool has_column = false;
+    for (int64_t i = 0; OB_SUCC(ret) && plain_projection
+         && i < view->get_select_item_size(); ++i) {
+      ObRawExpr *expr = view->get_select_item(i).expr_;
+      if (OB_ISNULL(expr)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (!expr->is_column_ref_expr() && !expr->is_const_expr()) {
+        plain_projection = false;
+      } else if (OB_FAIL(removed_idxs.add_member(i))) {
+      } else {
+        has_column |= expr->is_column_ref_expr();
+      }
+    }
+    if (OB_SUCC(ret) && plain_projection && has_column) {
+      const uint64_t table_id = parent_stmt->get_table_item(0)->table_id_;
+      if (OB_FAIL(ObTransformUtils::remove_select_items(ctx_, table_id, *view,
+                                                      *parent_stmt, removed_idxs))) {
+      } else {
+        trans_happened = true;
+      }
+    }
   } else if (stmt->get_table_items().count() != 1 || stmt->get_order_item_size() != 0) {
     // do nothing
   } else if (stmt->is_select_stmt() && 

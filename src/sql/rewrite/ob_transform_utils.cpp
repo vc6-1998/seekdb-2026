@@ -12804,6 +12804,36 @@ bool ObTransformUtils::is_full_group_by(ObSelectStmt& stmt, ObSQLMode mode)
   return !stmt.has_order_by() && is_only_full_group_by_on(mode);
 }
 
+bool ObTransformUtils::is_count_star_only_view(const ObDMLStmt *parent_stmt,
+                                               const ObDMLStmt *view_stmt)
+{
+  if (nullptr == parent_stmt || nullptr == view_stmt || parent_stmt == view_stmt
+      || !parent_stmt->is_select_stmt() || !view_stmt->is_select_stmt()) {
+    return false;
+  }
+  const ObSelectStmt *parent = static_cast<const ObSelectStmt *>(parent_stmt);
+  const ObSelectStmt *view = static_cast<const ObSelectStmt *>(view_stmt);
+  if (!parent->is_single_table_stmt() || !parent->is_scala_group_by()
+      || parent->get_select_item_size() != 1 || parent->get_aggr_item_size() != 1
+      || !parent->get_condition_exprs().empty() || !parent->get_having_exprs().empty()
+      || parent->has_order_by() || parent->has_window_function() || parent->is_set_stmt()
+      || parent->get_subquery_expr_size() != 0 || parent->is_calc_found_rows()
+      || parent->has_for_update() || parent->get_user_var_size() != 0
+      || !view->is_single_table_stmt() || view->get_match_exprs().empty()
+      || nullptr == view->get_table_item(0) || !view->get_table_item(0)->is_basic_table()
+      || view->has_group_by() || view->has_distinct()
+      || view->has_order_by() || view->has_window_function() || view->is_set_stmt()
+      || view->is_fetch_with_ties() || view->is_calc_found_rows() || view->has_for_update()
+      || view->get_subquery_expr_size() != 0 || view->get_user_var_size() != 0) {
+    return false;
+  }
+  const TableItem *table = parent->get_table_item(0);
+  const ObRawExpr *output = parent->get_select_item(0).expr_;
+  return nullptr != table && table->is_generated_table() && table->ref_query_ == view_stmt
+      && nullptr != output && T_FUN_COUNT == output->get_expr_type()
+      && 0 == static_cast<const ObAggFunRawExpr *>(output)->get_real_param_count();
+}
+
 int ObTransformUtils::inner_check_need_calc_match_score(ObExecContext *exec_ctx,
                                                         ObRawExpr* expr, 
                                                         ObRawExpr* match_expr, 

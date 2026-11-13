@@ -197,6 +197,10 @@ public:
     TableItem *right_table_;
   };
 
+  // A direct scalar COUNT(*) observes only this view's cardinality, not its row order.
+  static bool is_count_star_only_view(const ObDMLStmt *parent_stmt,
+                                      const ObDMLStmt *view_stmt);
+
   static int decorrelate(ObRawExpr *&expr, ObIArray<ObExecParamRawExpr *> &exec_params);
 
   static int decorrelate(ObIArray<ObRawExpr *> &exprs, ObIArray<ObExecParamRawExpr *> &exec_params);
