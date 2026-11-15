@@ -112,12 +112,26 @@ int ObTextDaaTIter::do_one_merge_round(int64_t &count)
 
   ObSRMergeItem min_item;
   ObSRMergeItem item;
+  const ObDatumMeta &id_meta = iter_param_->id_proj_expr_->datum_meta_;
+  const bool binary_ids = id_meta.type_ == ObVarcharType && id_meta.cs_type_ == CS_TYPE_BINARY;
   uint64_t matched_mask = 0;
   for (int64_t i = 0; OB_SUCC(ret) && i < dim_count; ++i) {
     if (nullptr != domain_ids[i]) {
       int64_t cmp = -1;
       item.iter_idx_ = i;
-      if (min_item.iter_idx_ >= 0 && OB_FAIL(merge_cmp_.cmp(item, min_item, cmp))) {
+      if (min_item.iter_idx_ >= 0) {
+        const ObDatum &left = *domain_ids[i];
+        const ObDatum &right = *domain_ids[min_item.iter_idx_];
+        // FTS-generated document IDs are fixed-width binary strings. Compare
+        // the already-loaded heads directly; other ID types and lengths keep
+        // the general comparator, including its NULL and collation semantics.
+        if (binary_ids && !left.is_null() && !right.is_null()
+            && left.len_ == 16 && right.len_ == 16) {
+          cmp = MEMCMP(left.ptr_, right.ptr_, 16);
+        } else if (OB_FAIL(merge_cmp_.cmp(item, min_item, cmp))) {
+        }
+      }
+      if (OB_FAIL(ret)) {
       } else if (cmp < 0) {
         min_item.iter_idx_ = i;
         matched_mask = uint64_t(1) << i;
