@@ -1,0 +1,180 @@
+result_format: 4
+SET NAMES utf8mb4;
+USE test;
+DROP TABLE IF EXISTS fts_merge_batches;
+CREATE TABLE fts_merge_batches(id INT PRIMARY KEY, body TEXT, FULLTEXT INDEX fti(body) WITH PARSER beng);
+SELECT COUNT(*),SUM(id),SUM(id*id),MIN(id),MAX(id) FROM fts_merge_batches WHERE MATCH(body) AGAINST('alpha');
++----------+---------+------------+---------+---------+
+| COUNT(*) | SUM(id) | SUM(id*id) | MIN(id) | MAX(id) |
++----------+---------+------------+---------+---------+
+|      477 |  289475 |  232967803 |       1 |    1201 |
++----------+---------+------------+---------+---------+
+SELECT id,ROUND(MATCH(body) AGAINST('alpha'),8) AS score FROM fts_merge_batches WHERE MATCH(body) AGAINST('alpha') ORDER BY score DESC,id LIMIT 7;
++------+------------+
+| id   | score      |
++------+------------+
+|  494 | 0.77239471 |
+|  722 | 0.77077204 |
+|  798 | 0.77077204 |
+| 1083 | 0.77077204 |
+|   19 | 0.75803200 |
+|   38 | 0.75803200 |
+|  114 | 0.75803200 |
++------+------------+
+SELECT COUNT(*),SUM(id),SUM(id*id),MIN(id),MAX(id) FROM fts_merge_batches WHERE MATCH(body) AGAINST('alpha bravo');
++----------+---------+------------+---------+---------+
+| COUNT(*) | SUM(id) | SUM(id*id) | MIN(id) | MAX(id) |
++----------+---------+------------+---------+---------+
+|      736 |  444425 |  356519205 |       1 |    1201 |
++----------+---------+------------+---------+---------+
+SELECT id,ROUND(MATCH(body) AGAINST('alpha bravo'),8) AS score FROM fts_merge_batches WHERE MATCH(body) AGAINST('alpha bravo') ORDER BY score DESC,id LIMIT 7;
++------+------------+
+| id   | score      |
++------+------------+
+|  399 | 1.49629444 |
+|   79 | 1.45476255 |
+|  155 | 1.45476255 |
+|  290 | 1.45476255 |
+|  683 | 1.45476255 |
+|  871 | 1.45476255 |
+| 1034 | 1.45476255 |
++------+------------+
+SELECT COUNT(*),SUM(id),SUM(id*id),MIN(id),MAX(id) FROM fts_merge_batches WHERE MATCH(body) AGAINST('alpha bravo charlie');
++----------+---------+------------+---------+---------+
+| COUNT(*) | SUM(id) | SUM(id*id) | MIN(id) | MAX(id) |
++----------+---------+------------+---------+---------+
+|      900 |  541582 |  433439488 |       1 |    1201 |
++----------+---------+------------+---------+---------+
+SELECT id,ROUND(MATCH(body) AGAINST('alpha bravo charlie'),8) AS score FROM fts_merge_batches WHERE MATCH(body) AGAINST('alpha bravo charlie') ORDER BY score DESC,id LIMIT 7;
++------+------------+
+| id   | score      |
++------+------------+
+|   44 | 2.15852129 |
+|  214 | 2.15852129 |
+|  478 | 2.15852129 |
+|  572 | 2.15852129 |
+|  805 | 2.15852129 |
+|  285 | 2.14615195 |
+| 1140 | 2.14615195 |
++------+------------+
+SELECT COUNT(*),SUM(id),SUM(id*id),MIN(id),MAX(id) FROM fts_merge_batches WHERE MATCH(body) AGAINST('alpha bravo charlie delta');
++----------+---------+------------+---------+---------+
+| COUNT(*) | SUM(id) | SUM(id*id) | MIN(id) | MAX(id) |
++----------+---------+------------+---------+---------+
+|     1010 |  605933 |  484567297 |       1 |    1201 |
++----------+---------+------------+---------+---------+
+SELECT id,ROUND(MATCH(body) AGAINST('alpha bravo charlie delta'),8) AS score FROM fts_merge_batches WHERE MATCH(body) AGAINST('alpha bravo charlie delta') ORDER BY score DESC,id LIMIT 7;
++------+------------+
+| id   | score      |
++------+------------+
+|   13 | 2.78596884 |
+| 1006 | 2.78596884 |
+|  836 | 2.66517273 |
+|   82 | 2.64269044 |
+|  277 | 2.64269044 |
+|  371 | 2.64269044 |
+|  440 | 2.64269044 |
++------+------------+
+SELECT COUNT(*),SUM(id),SUM(id*id),MIN(id),MAX(id) FROM fts_merge_batches WHERE MATCH(body) AGAINST('alpha bravo charlie delta echo foxtrot golf hotel');
++----------+---------+------------+---------+---------+
+| COUNT(*) | SUM(id) | SUM(id*id) | MIN(id) | MAX(id) |
++----------+---------+------------+---------+---------+
+|     1166 |  701084 |  561566328 |       1 |    1201 |
++----------+---------+------------+---------+---------+
+SELECT id,ROUND(MATCH(body) AGAINST('alpha bravo charlie delta echo foxtrot golf hotel'),8) AS score FROM fts_merge_batches WHERE MATCH(body) AGAINST('alpha bravo charlie delta echo foxtrot golf hotel') ORDER BY score DESC,id LIMIT 7;
++-----+------------+
+| id  | score      |
++-----+------------+
+|  11 | 4.47818590 |
+| 843 | 4.31720094 |
+| 346 | 4.31310242 |
+| 396 | 4.31310242 |
+| 579 | 4.31310242 |
+| 616 | 4.31310242 |
+| 792 | 4.31310242 |
++-----+------------+
+SELECT COUNT(*),SUM(id),SUM(id*id),MIN(id),MAX(id) FROM fts_merge_batches WHERE MATCH(body) AGAINST('alpha absentword');
++----------+---------+------------+---------+---------+
+| COUNT(*) | SUM(id) | SUM(id*id) | MIN(id) | MAX(id) |
++----------+---------+------------+---------+---------+
+|      477 |  289475 |  232967803 |       1 |    1201 |
++----------+---------+------------+---------+---------+
+SELECT id,ROUND(MATCH(body) AGAINST('alpha absentword'),8) AS score FROM fts_merge_batches WHERE MATCH(body) AGAINST('alpha absentword') ORDER BY score DESC,id LIMIT 7;
++------+------------+
+| id   | score      |
++------+------------+
+|  494 | 0.77239471 |
+|  722 | 0.77077204 |
+|  798 | 0.77077204 |
+| 1083 | 0.77077204 |
+|   19 | 0.75803200 |
+|   38 | 0.75803200 |
+|  114 | 0.75803200 |
++------+------------+
+SELECT COUNT(*),SUM(id),SUM(id*id),MIN(id),MAX(id) FROM fts_merge_batches WHERE MATCH(body) AGAINST('absentword');
++----------+---------+------------+---------+---------+
+| COUNT(*) | SUM(id) | SUM(id*id) | MIN(id) | MAX(id) |
++----------+---------+------------+---------+---------+
+|        0 |    NULL |       NULL |    NULL |    NULL |
++----------+---------+------------+---------+---------+
+SELECT id,ROUND(MATCH(body) AGAINST('absentword'),8) AS score FROM fts_merge_batches WHERE MATCH(body) AGAINST('absentword') ORDER BY score DESC,id LIMIT 7;
++----+-------+
+| id | score |
++----+-------+
++----+-------+
+SELECT COUNT(*),SUM(id),SUM(id*id),MIN(id),MAX(id) FROM fts_merge_batches WHERE MATCH(body) AGAINST('');
++----------+---------+------------+---------+---------+
+| COUNT(*) | SUM(id) | SUM(id*id) | MIN(id) | MAX(id) |
++----------+---------+------------+---------+---------+
+|        0 |    NULL |       NULL |    NULL |    NULL |
++----------+---------+------------+---------+---------+
+SELECT id,ROUND(MATCH(body) AGAINST(''),8) AS score FROM fts_merge_batches WHERE MATCH(body) AGAINST('') ORDER BY score DESC,id LIMIT 7;
++----+-------+
+| id | score |
++----+-------+
++----+-------+
+SELECT COUNT(*) FROM (SELECT id FROM fts_merge_batches WHERE MATCH(body) AGAINST('alpha bravo charlie delta') LIMIT 1025 OFFSET 3) v;
++----------+
+| COUNT(*) |
++----------+
+|     1007 |
++----------+
+PREPARE merge_stmt FROM 'SELECT COUNT(*),SUM(id) FROM fts_merge_batches WHERE MATCH(body) AGAINST(?)';
+SET @q='alpha';
+EXECUTE merge_stmt USING @q;
++----------+---------+
+| COUNT(*) | SUM(id) |
++----------+---------+
+|      477 |  289475 |
++----------+---------+
+SET @q='alpha bravo charlie delta echo foxtrot golf hotel';
+EXECUTE merge_stmt USING @q;
++----------+---------+
+| COUNT(*) | SUM(id) |
++----------+---------+
+|     1166 |  701084 |
++----------+---------+
+SET @q='absentword';
+EXECUTE merge_stmt USING @q;
++----------+---------+
+| COUNT(*) | SUM(id) |
++----------+---------+
+|        0 |    NULL |
++----------+---------+
+SET @q='alpha bravo';
+EXECUTE merge_stmt USING @q;
++----------+---------+
+| COUNT(*) | SUM(id) |
++----------+---------+
+|      736 |  444425 |
++----------+---------+
+DEALLOCATE PREPARE merge_stmt;
+UPDATE fts_merge_batches SET body='alpha bravo hotel' WHERE id%17=0;
+DELETE FROM fts_merge_batches WHERE id%13=0;
+SELECT COUNT(*),SUM(id),SUM(id*id) FROM fts_merge_batches WHERE MATCH(body) AGAINST('alpha bravo charlie delta');
++----------+---------+------------+
+| COUNT(*) | SUM(id) | SUM(id*id) |
++----------+---------+------------+
+|      945 |  568961 |  456044959 |
++----------+---------+------------+
+DROP TABLE fts_merge_batches;
