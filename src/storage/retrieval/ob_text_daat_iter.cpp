@@ -112,7 +112,7 @@ int ObTextDaaTIter::do_one_merge_round(int64_t &count)
 
   ObSRMergeItem min_item;
   ObSRMergeItem item;
-  const ObDatumMeta &id_meta = iter_param_->id_proj_expr_->datum_meta_;
+  const sql::ObDatumMeta &id_meta = iter_param_->id_proj_expr_->datum_meta_;
   const bool binary_ids = id_meta.type_ == ObVarcharType && id_meta.cs_type_ == CS_TYPE_BINARY;
   uint64_t matched_mask = 0;
   for (int64_t i = 0; OB_SUCC(ret) && i < dim_count; ++i) {
