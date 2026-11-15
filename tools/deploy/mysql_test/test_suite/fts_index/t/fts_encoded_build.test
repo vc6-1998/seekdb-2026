@@ -3,6 +3,7 @@
 --result_format 4
 --disable_query_log
 SET NAMES utf8mb4;
+SET SESSION group_concat_max_len=1048576;
 USE test;
 --disable_warnings
 DROP TABLE IF EXISTS fts_enc_ci_inc,fts_enc_ci_bulk;
