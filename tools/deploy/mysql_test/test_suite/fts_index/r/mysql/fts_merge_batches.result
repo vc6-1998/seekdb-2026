@@ -177,4 +177,126 @@ SELECT COUNT(*),SUM(id),SUM(id*id) FROM fts_merge_batches WHERE MATCH(body) AGAI
 +----------+---------+------------+
 |      945 |  568961 |  456044959 |
 +----------+---------+------------+
+INSERT INTO fts_merge_batches SELECT id+2000,body FROM fts_merge_batches;
+SELECT COUNT(*) FROM fts_merge_batches WHERE MATCH(body) AGAINST('alpha');
++----------+
+| COUNT(*) |
++----------+
+|      960 |
++----------+
+SELECT COUNT(*) FROM fts_merge_batches WHERE MATCH(body) AGAINST('alpha bravo');
++----------+
+| COUNT(*) |
++----------+
+|     1418 |
++----------+
+SELECT COUNT(*) FROM fts_merge_batches WHERE MATCH(body) AGAINST('alpha bravo charlie');
++----------+
+| COUNT(*) |
++----------+
+|     1704 |
++----------+
+SELECT COUNT(*) FROM fts_merge_batches WHERE MATCH(body) AGAINST('alpha alpha bravo');
++----------+
+| COUNT(*) |
++----------+
+|     1418 |
++----------+
+SELECT COUNT(*) FROM fts_merge_batches WHERE MATCH(body) AGAINST('alpha absentword');
++----------+
+| COUNT(*) |
++----------+
+|      960 |
++----------+
+SELECT COUNT(*) FROM fts_merge_batches WHERE MATCH(body) AGAINST('alpha absentword bravo');
++----------+
+| COUNT(*) |
++----------+
+|     1418 |
++----------+
+SELECT COUNT(*) FROM fts_merge_batches WHERE MATCH(body) AGAINST('absentword nothingfound');
++----------+
+| COUNT(*) |
++----------+
+|        0 |
++----------+
+SELECT COUNT(*) FROM fts_merge_batches WHERE MATCH(body) AGAINST('alpha bravo charlie delta');
++----------+
+| COUNT(*) |
++----------+
+|     1890 |
++----------+
+SELECT COUNT(*) FROM (SELECT id FROM fts_merge_batches WHERE MATCH(body) AGAINST('alpha bravo charlie') LIMIT 1025 OFFSET 0) v;
++----------+
+| COUNT(*) |
++----------+
+|     1025 |
++----------+
+SELECT COUNT(*) FROM (SELECT id FROM fts_merge_batches WHERE MATCH(body) AGAINST('alpha bravo charlie') LIMIT 1025 OFFSET 1024) v;
++----------+
+| COUNT(*) |
++----------+
+|      680 |
++----------+
+SELECT COUNT(*) FROM (SELECT id FROM fts_merge_batches WHERE MATCH(body) AGAINST('alpha absentword bravo') LIMIT 1025 OFFSET 500) v;
++----------+
+| COUNT(*) |
++----------+
+|      918 |
++----------+
+SELECT COUNT(*) FROM (SELECT id FROM fts_merge_batches WHERE MATCH(body) AGAINST('absentword') LIMIT 10 OFFSET 0) v;
++----------+
+| COUNT(*) |
++----------+
+|        0 |
++----------+
+PREPARE small_merge_stmt FROM 'SELECT COUNT(*) FROM fts_merge_batches WHERE MATCH(body) AGAINST(?)';
+SET @q='alpha bravo charlie';
+EXECUTE small_merge_stmt USING @q;
++----------+
+| COUNT(*) |
++----------+
+|     1704 |
++----------+
+SET @q='absentword';
+EXECUTE small_merge_stmt USING @q;
++----------+
+| COUNT(*) |
++----------+
+|        0 |
++----------+
+SET @q='alpha bravo charlie delta';
+EXECUTE small_merge_stmt USING @q;
++----------+
+| COUNT(*) |
++----------+
+|     1890 |
++----------+
+SET @q='alpha bravo';
+EXECUTE small_merge_stmt USING @q;
++----------+
+| COUNT(*) |
++----------+
+|     1418 |
++----------+
+SET @q='alpha';
+EXECUTE small_merge_stmt USING @q;
++----------+
+| COUNT(*) |
++----------+
+|      960 |
++----------+
+DEALLOCATE PREPARE small_merge_stmt;
+SELECT COUNT(*) FROM fts_merge_batches WHERE MATCH(body) AGAINST('+alpha +bravo' IN BOOLEAN MODE);
++----------+
+| COUNT(*) |
++----------+
+|      436 |
++----------+
+SELECT COUNT(*) FROM fts_merge_batches WHERE MATCH(body) AGAINST('+alpha -bravo' IN BOOLEAN MODE);
++----------+
+| COUNT(*) |
++----------+
+|      524 |
++----------+
 DROP TABLE fts_merge_batches;

@@ -78,6 +78,93 @@ int ObTextDaaTIter::pre_process()
   return ret;
 }
 
+int ObTextDaaTIter::do_one_merge_round(int64_t &count)
+{
+  // A few membership-only streams can be merged without maintaining a sorted
+  // container. Keep ranking, Boolean evaluation and function lookup unchanged.
+  const int64_t dim_count = dim_iters_->count();
+  if (nullptr != iter_param_->relevance_expr_ || function_lookup_mode_
+      || mode_flag_ != sql::ObMatchAgainstMode::NATURAL_LANGUAGE_MODE
+      || dim_count <= 0 || dim_count > ObSRSimpleMerger::USE_SIMPLE_MERGER_MAX_TABLE_CNT) {
+    return ObSRDaaTIterImpl::do_one_merge_round(count);
+  }
+
+  int ret = OB_SUCCESS;
+  ObISRDaaTDimIter *const *dim_iters = dim_iters_->get_data();
+  const ObDatum **domain_ids = iter_domain_ids_.get_data();
+  int64_t *next_idxes = next_round_iter_idxes_.get_data();
+  // init/reuse schedules every stream. Later rounds advance only the streams
+  // consumed by the preceding document; other head datums remain valid.
+  for (int64_t i = 0; OB_SUCC(ret) && i < next_round_cnt_; ++i) {
+    const int64_t idx = next_idxes[i];
+    if (OB_ISNULL(dim_iters[idx])) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(dim_iters[idx]->get_next_row())) {
+      if (OB_ITER_END == ret) {
+        domain_ids[idx] = nullptr;
+        ret = OB_SUCCESS;
+      }
+    } else if (OB_FAIL(dim_iters[idx]->get_curr_id(domain_ids[idx]))) {
+    } else if (OB_ISNULL(domain_ids[idx])) {
+      ret = OB_ERR_UNEXPECTED;
+    }
+  }
+
+  ObSRMergeItem min_item;
+  ObSRMergeItem item;
+  uint64_t matched_mask = 0;
+  for (int64_t i = 0; OB_SUCC(ret) && i < dim_count; ++i) {
+    if (nullptr != domain_ids[i]) {
+      int64_t cmp = -1;
+      item.iter_idx_ = i;
+      if (min_item.iter_idx_ >= 0 && OB_FAIL(merge_cmp_.cmp(item, min_item, cmp))) {
+      } else if (cmp < 0) {
+        min_item.iter_idx_ = i;
+        matched_mask = uint64_t(1) << i;
+      } else if (cmp == 0) {
+        matched_mask |= uint64_t(1) << i;
+      }
+    }
+  }
+
+  if (OB_SUCC(ret)) {
+    next_round_cnt_ = 0;
+    if (min_item.iter_idx_ < 0) {
+      ret = OB_ITER_END;
+    } else {
+      const ObDatum &id_datum = *domain_ids[min_item.iter_idx_];
+      const double *weights = nullptr == iter_param_->dim_weights_
+          ? nullptr : iter_param_->dim_weights_->get_data();
+      // Match the existing merger's ascending stream-index order for ties.
+      for (int64_t i = 0; OB_SUCC(ret) && i < dim_count; ++i) {
+        if (0 != (matched_mask & (uint64_t(1) << i))) {
+          double score = 0.0;
+          if (OB_FAIL(dim_iters[i]->get_curr_score(score))) {
+          } else {
+            if (nullptr != weights) {
+              score = score * iter_param_->field_boost_ * weights[i];
+            }
+            if (OB_FAIL(relevance_collector_->collect_one_dim(i, score))) {
+            } else {
+              next_idxes[next_round_cnt_++] = i;
+            }
+          }
+        }
+      }
+      double relevance = 0.0;
+      bool need_project = false;
+      if (OB_FAIL(ret)) {
+      } else if (OB_FAIL(relevance_collector_->get_result(relevance, need_project))) {
+      } else if (need_project && OB_FAIL(process_collected_row(id_datum, relevance))) {
+      } else if (need_project && OB_FAIL(filter_on_demand(count, relevance, need_project))) {
+      } else if (need_project && OB_FAIL(cache_result(count, id_datum, relevance))) {
+      }
+      // cache_result copies the ID before any contributing stream advances.
+    }
+  }
+  return ret;
+}
+
 ObTextBMWIter::ObTextBMWIter()
   : ObSRBMWIterImpl(),
     bm25_param_estimator_() {}
