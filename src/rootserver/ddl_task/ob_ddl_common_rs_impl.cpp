@@ -462,6 +462,23 @@ int ObDDLTaskUtil::generate_build_replica_sql(const int64_t data_table_id,
       }
     }
 
+    // Encode the two FTS string keys once rather than repeatedly comparing
+    // collations during sorting. Other DDL and unsupported collations retain
+    // their existing sort path. Partitioned builds can add extra sort keys.
+    bool use_fts_encoded_sort =
+        (dest_table_schema->is_fts_index_aux() || dest_table_schema->is_fts_doc_word_aux()) &&
+        !source_table_schema->is_partitioned_table() &&
+        !dest_table_schema->is_partitioned_table() &&
+        dest_table_schema->get_rowkey_info().get_size() == 2 &&
+        order_column_ids.count() == 2;
+    for (int64_t i = 0; use_fts_encoded_sort && i < order_column_ids.count(); ++i) {
+      const ObColumnSchemaV2 *column = dest_table_schema->get_column_schema(order_column_ids.at(i));
+      use_fts_encoded_sort = nullptr != column && column->get_data_type() == ObVarcharType &&
+          (column->get_collation_type() == CS_TYPE_BINARY ||
+           column->get_collation_type() == CS_TYPE_UTF8MB4_BIN ||
+           column->get_collation_type() == CS_TYPE_UTF8MB4_GENERAL_CI);
+    }
+
     // generate local build sql
     if (OB_SUCC(ret)) {
       ObSqlString query_column_sql_string;
@@ -534,8 +551,8 @@ int ObDDLTaskUtil::generate_build_replica_sql(const int64_t data_table_id,
         }
         if (OB_FAIL(ret)) {
         } else {
-          if (OB_FAIL(sql_string.assign_fmt("INSERT /*+ enable_parallel_dml parallel(%ld) opt_param('ddl_execution_id', %ld) opt_param('ddl_task_id', %ld) opt_param('enable_newsort', 'false') %.*s use_px */INTO `%.*s`.`%.*s` %.*s(%.*s) SELECT /*+ index(`%.*s` primary) %.*s */ %.*s from `%.*s`.`%.*s` %.*s as of snapshot %ld %.*s",
-              real_parallelism, execution_id, task_id,
+          if (OB_FAIL(sql_string.assign_fmt("INSERT /*+ enable_parallel_dml parallel(%ld) opt_param('ddl_execution_id', %ld) opt_param('ddl_task_id', %ld) opt_param('enable_newsort', '%s') %.*s use_px */INTO `%.*s`.`%.*s` %.*s(%.*s) SELECT /*+ index(`%.*s` primary) %.*s */ %.*s from `%.*s`.`%.*s` %.*s as of snapshot %ld %.*s",
+              real_parallelism, execution_id, task_id, use_fts_encoded_sort ? "true" : "false",
               static_cast<int>(strlen(io_read_hint)), io_read_hint,
               static_cast<int>(new_dest_database_name.length()), new_dest_database_name.ptr(), static_cast<int>(new_dest_table_name.length()), new_dest_table_name.ptr(),
               static_cast<int>(partition_names.length()), partition_names.ptr(),

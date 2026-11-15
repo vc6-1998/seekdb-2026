@@ -1,0 +1,75 @@
+ci: initial
+has_alpha
+1
+same_scores	same_top5
+1	1
+same_scores	same_top5
+1	1
+same_scores	same_top5
+1	1
+same_scores	same_top5
+1	1
+ci: after DML
+same_scores	same_top5
+1	1
+same_scores	same_top5
+1	1
+same_scores	same_top5
+1	1
+ci: rebuilt
+same_scores	same_top5
+1	1
+same_scores	same_top5
+1	1
+same_scores	same_top5
+1	1
+bin: initial
+has_alpha
+1
+same_scores	same_top5
+1	1
+same_scores	same_top5
+1	1
+same_scores	same_top5
+1	1
+same_scores	same_top5
+1	1
+bin: after DML
+same_scores	same_top5
+1	1
+same_scores	same_top5
+1	1
+same_scores	same_top5
+1	1
+bin: rebuilt
+same_scores	same_top5
+1	1
+same_scores	same_top5
+1	1
+same_scores	same_top5
+1	1
+fallback: initial
+has_alpha
+1
+same_scores	same_top5
+1	1
+same_scores	same_top5
+1	1
+same_scores	same_top5
+1	1
+same_scores	same_top5
+1	1
+fallback: after DML
+same_scores	same_top5
+1	1
+same_scores	same_top5
+1	1
+same_scores	same_top5
+1	1
+fallback: rebuilt
+same_scores	same_top5
+1	1
+same_scores	same_top5
+1	1
+same_scores	same_top5
+1	1
